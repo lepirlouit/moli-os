@@ -59,11 +59,12 @@ test('the blocks keep their place and size', () => {
 test('a card is shown when the house has what it reads', () => {
   const none = { cfg: { favorites: {} }, out: {}, mood: null, robots: [], bell: null, pageOn: () => false };
   const shown = accueilCards().filter((c) => cardShown(c.id, none)).map((c) => c.id);
-  assert.deepEqual(shown, ['lights', 'scenes', 'routines']);
+  assert.deepEqual(shown, ['lights', 'routines']);
   const all = {
     cfg: { favorites: { warmth: 'a:t', climate: [{ id: 'c' }] }, charts: [{}] },
     out: { weather: 'm:w' },
     mood: { name: 'Salon' },
+    scenes: true,
     robots: [{ id: 'r' }],
     bell: { id: 'cam' },
     pageOn: () => true,

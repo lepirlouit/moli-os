@@ -211,7 +211,11 @@
   // else every block.
   // What each card needs to be shown is declared in the registry
   // (lib/accueil-cards.js); a house's own card, when it is in `cards`.
-  const shownWith = $derived({ cfg, out, mood, robots, bell, pageOn: (name) => pageOn(name, home.present, home.config) });
+  // A scene to choose, or the rhythm of the day to switch (ui/ScenePicker.svelte).
+  const scenes = $derived(
+    !!device('scenes:maison')?.points.some((p) => p.access?.write && (p.key === 'rhythm' || (p.key === 'scene' && p.kind?.values?.some((v) => v !== 'none')))),
+  );
+  const shownWith = $derived({ cfg, out, mood, scenes, robots, bell, pageOn: (name) => pageOn(name, home.present, home.config) });
   const available = $derived(
     houseBlocks(cfg.home, cards.map((c) => c.id)).filter((id) =>
       id.startsWith('custom:') ? !!customCard(id, cards) : cardShown(id, shownWith),

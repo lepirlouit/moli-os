@@ -36,7 +36,7 @@ const page = (name) => (c) => c.pageOn(name);
 registerCard({ id: 'warmth', home: 'warmth', wide: true, first: true, shown: (c) => !!c.cfg.favorites?.warmth });
 registerCard({ id: 'weather', shown: (c) => !!c.out.weather });
 registerCard({ id: 'lights', home: 'lights', wide: true });
-registerCard({ id: 'scenes', home: 'lights', wide: true });
+registerCard({ id: 'scenes', home: 'lights', wide: true, shown: (c) => !!c.scenes });
 registerCard({ id: 'mood', home: 'lights', wide: true, shown: (c) => !!c.mood });
 registerCard({ id: 'energy', home: 'energy', shown: page('energie') });
 registerCard({ id: 'charts', home: 'charts', shown: (c) => (c.cfg.charts ?? []).length > 0 });
@@ -60,7 +60,7 @@ export const homeNames = () => [...new Set(cards.map((c) => c.home).filter(Boole
 export const blocksOf = (name) => cards.filter((c) => c.home === name).map((c) => c.id);
 
 /** Whether a block has something to show in this house. `c` is what the
- *  Accueil reads: `cfg` (home.json), `out` (the outside), `mood`, `robots`,
+ *  Accueil reads: `cfg` (home.json), `out` (the outside), `mood`, `scenes`, `robots`,
  *  `bell`, `pageOn(name)` (a page switched on). A block the registry does
  *  not know (a house's own card) is the caller's to judge. */
 export function cardShown(id, c) {

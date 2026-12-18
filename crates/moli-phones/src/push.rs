@@ -33,10 +33,25 @@ pub(crate) fn message(text: &str) -> Option<(String, String)> {
 /// app would only be a surprise.
 const ALERT_TTL_S: u64 = 120;
 
+/// How long a wake-up call may wait: longer than an alert, it is still
+/// useful late, but never by the afternoon.
+const WAKE_TTL_S: u64 = 600;
+
+/// What a push does on the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A notification.
+    Plain,
+    /// The app opens by itself.
+    Alert,
+    /// The message is said aloud until the person stops it.
+    Wake,
+}
+
 /// What goes to Expo. An alert carries `moli: alert` (the Android app opens
 /// itself full screen, modules/moli-alert); an app too old to know it shows
-/// a plain notification.
-fn payload(token: &str, title: &str, body: &str, alert: bool) -> Json {
+/// a plain notification, and so does an iPhone. The same goes for `wake`.
+fn payload(token: &str, title: &str, body: &str, kind: Kind) -> Json {
     let mut payload = json!({
         "to": token,
         "title": title,
@@ -44,16 +59,39 @@ fn payload(token: &str, title: &str, body: &str, alert: bool) -> Json {
         "sound": "default",
         "priority": "high",
     });
-    if alert {
-        payload["data"] = json!({ "moli": "alert" });
-        payload["ttl"] = json!(ALERT_TTL_S);
+    let special = match kind {
+        Kind::Plain => None,
+        Kind::Alert => Some(("alert", ALERT_TTL_S)),
+        Kind::Wake => Some(("wake", WAKE_TTL_S)),
+    };
+    if let Some((name, ttl)) = special {
+        payload["data"] = json!({ "moli": name });
+        payload["ttl"] = json!(ttl);
     }
     payload
 }
 
+/// Nothing shown: a phone saying a wake-up call stops.
+fn stop_payload(token: &str) -> Json {
+    json!({
+        "to": token,
+        "priority": "high",
+        "data": { "moli": "wake_stop" },
+        "ttl": WAKE_TTL_S,
+    })
+}
+
 /// Sends one notification; the error says why it did not leave.
-pub(crate) async fn send(token: &str, title: &str, body: &str, alert: bool) -> Result<(), String> {
-    let payload = payload(token, title, body, alert);
+pub(crate) async fn send(token: &str, title: &str, body: &str, kind: Kind) -> Result<(), String> {
+    post(&payload(token, title, body, kind)).await
+}
+
+/// Stops a wake-up call on this phone.
+pub(crate) async fn stop_wake(token: &str) -> Result<(), String> {
+    post(&stop_payload(token)).await
+}
+
+async fn post(payload: &Json) -> Result<(), String> {
     let request = Request::builder()
         .method(Method::POST)
         .uri(PATH)
@@ -118,11 +156,25 @@ mod tests {
 
     #[test]
     fn an_alert_says_so_and_does_not_wait_long() {
-        let plain = payload("t", "Moli", "Bonjour", false);
+        let plain = payload("t", "Moli", "Bonjour", Kind::Plain);
         assert!(plain.get("data").is_none() && plain.get("ttl").is_none());
-        let alert = payload("t", "ALARME", "Portail", true);
+        let alert = payload("t", "ALARME", "Portail", Kind::Alert);
         assert_eq!(alert["data"]["moli"], "alert");
         assert_eq!(alert["ttl"], ALERT_TTL_S);
         assert_eq!(alert["title"], "ALARME");
+    }
+
+    #[test]
+    fn a_wake_up_call_rings_and_its_end_shows_nothing() {
+        let wake = payload("t", "Réveil", "Debout", Kind::Wake);
+        assert_eq!(wake["data"]["moli"], "wake");
+        // An app that does not know it still shows a notification.
+        assert_eq!(
+            (&wake["title"], &wake["body"]),
+            (&json!("Réveil"), &json!("Debout"))
+        );
+        let stop = stop_payload("t");
+        assert_eq!(stop["data"]["moli"], "wake_stop");
+        assert!(stop.get("title").is_none() && stop.get("body").is_none());
     }
 }

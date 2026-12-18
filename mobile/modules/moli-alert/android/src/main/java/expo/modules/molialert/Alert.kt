@@ -29,11 +29,11 @@ object Alert {
   private const val ASKED = "asked"
 
   /** Expo's push, seen from Firebase: our `data` is the JSON in `body`. */
-  fun isAlert(data: Map<String, String>): Boolean =
+  fun kind(data: Map<String, String>): String? =
     try {
-      data["body"]?.let { JSONObject(it).optString("moli") } == "alert"
+      data["body"]?.let { JSONObject(it).optString("moli") }
     } catch (_: Exception) {
-      false
+      null
     }
 
   fun show(context: Context, title: String, text: String) {
@@ -106,7 +106,7 @@ object Alert {
   }
 
   /** expo-notifications' icon (app.json), else the app's own. */
-  private fun icon(context: Context): Int {
+  internal fun icon(context: Context): Int {
     val id = context.resources.getIdentifier("notification_icon", "drawable", context.packageName)
     return if (id != 0) id else context.applicationInfo.icon
   }

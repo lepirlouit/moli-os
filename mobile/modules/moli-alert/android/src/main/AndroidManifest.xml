@@ -4,6 +4,16 @@
      locked or asleep, a banner on top when it is in use. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+  <!-- WakeService: the message said aloud until the person is awake. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.TTS_SERVICE" />
+    </intent>
+  </queries>
 
   <application>
     <!-- Before expo-notifications' own (priority -1): it gets every push, and
@@ -19,6 +29,21 @@
     <!-- What the alert opens: over the lock screen, the screen switched on. -->
     <activity
       android:name="expo.modules.molialert.AlertActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleInstance"
+      android:taskAffinity=""
+      android:showWhenLocked="true"
+      android:turnScreenOn="true"
+      android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+    <service
+      android:name="expo.modules.molialert.WakeService"
+      android:exported="false"
+      android:foregroundServiceType="mediaPlayback" />
+
+    <activity
+      android:name="expo.modules.molialert.WakeActivity"
       android:exported="false"
       android:excludeFromRecents="true"
       android:launchMode="singleInstance"

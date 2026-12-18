@@ -668,6 +668,18 @@ fn device(ctx: &DriverCtx, phone: &Phone) -> Device {
                 unit: None,
                 semantic: Semantic::Other,
             },
+            // Said aloud on the phone until the person stops it.
+            PointSpec {
+                key: "wake".into(),
+                label: moli_i18n::tr!("pilotes.phones.reveiller").into(),
+                kind: Kind::Text,
+                access: Access {
+                    read: false,
+                    write: true,
+                },
+                unit: None,
+                semantic: Semantic::Other,
+            },
         ],
     }
 }
@@ -714,14 +726,17 @@ async fn run(this: &Phones, ctx: &mut DriverCtx) -> anyhow::Result<()> {
 
 /// `push`: a notification to this phone (a title line, then the message;
 /// or a single line). `push_alert`: the same, and the app opens by itself.
+/// `wake`: the app says the message aloud until the person stops it; an
+/// empty text stops it from here.
 async fn notify(this: &Phones, command: &moli_runtime::CommandRequest) -> Result<(), String> {
     let (key, value) = (&*command.key, &command.value);
     let Value::Text(text) = value else {
         return Err(moli_i18n::tr!("pilotes.phones.du_texte", point = key));
     };
-    let alert = match key {
-        "push" => false,
-        "push_alert" => true,
+    let kind = match key {
+        "push" => push::Kind::Plain,
+        "push_alert" => push::Kind::Alert,
+        "wake" => push::Kind::Wake,
         _ => return Err(moli_i18n::tr!("pilotes.phones.se_notifie")),
     };
     let id = command
@@ -742,9 +757,12 @@ async fn notify(this: &Phones, command: &moli_runtime::CommandRequest) -> Result
         .find(|p| p.id == id)
         .and_then(|p| p.push_token)
         .ok_or_else(|| moli_i18n::tr!("pilotes.phones.sans_jeton"))?;
+    if kind == push::Kind::Wake && text.trim().is_empty() {
+        return push::stop_wake(&token).await;
+    }
     let (title, body) =
         push::message(text).ok_or_else(|| moli_i18n::tr!("pilotes.phones.message_vide"))?;
-    push::send(&token, &title, &body, alert).await
+    push::send(&token, &title, &body, kind).await
 }
 
 fn apply(this: &Phones, ctx: &DriverCtx, id: &str, r: &Report) {

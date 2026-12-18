@@ -4,4 +4,7 @@
   <string name="moli_alert_channel_about">L\'alarme s\'est déclenchée : Moli s\'ouvre toute seule.</string>
   <string name="moli_alert_open">Ouvrir Moli</string>
   <string name="moli_alert_dismiss">Ignorer</string>
+  <string name="moli_wake_channel">Réveils</string>
+  <string name="moli_wake_channel_about">La maison te réveille : dit à voix haute jusqu\'à ce que tu l\'arrêtes.</string>
+  <string name="moli_wake_awake">Je suis réveillé</string>
 </resources>

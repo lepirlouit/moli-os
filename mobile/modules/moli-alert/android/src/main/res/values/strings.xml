@@ -4,4 +4,7 @@
   <string name="moli_alert_channel_about">The alarm went off: Moli opens by itself.</string>
   <string name="moli_alert_open">Open Moli</string>
   <string name="moli_alert_dismiss">Dismiss</string>
+  <string name="moli_wake_channel">Wake-up calls</string>
+  <string name="moli_wake_channel_about">The house wakes you up: said aloud until you stop it.</string>
+  <string name="moli_wake_awake">I\'m awake</string>
 </resources>

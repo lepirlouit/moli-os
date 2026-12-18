@@ -305,6 +305,9 @@ pub(crate) fn cards(layout: &mut Map<String, Value>, devices: &[DeviceView], gue
             let mut out = Map::new();
             out.insert("id".into(), Value::String(id));
             copy_text(card, "title", &mut out);
+            if card.get("compact") == Some(&Value::Bool(true)) {
+                out.insert("compact".into(), Value::Bool(true));
+            }
             copy_icon(card, &mut out);
             out.insert("rows".into(), Value::Array(rows));
             Some(Value::Object(out))
@@ -566,6 +569,16 @@ mod tests {
             "a device the house lost: unavailable, the page holds"
         );
         assert_eq!(card["rows"][1][0]["camera"], "frigate:garage");
+    }
+
+    #[test]
+    fn a_compact_card_says_so() {
+        for (written, kept) in [(json!(true), Some(true)), (json!("yes"), None)] {
+            let mut layout = entrance();
+            layout["cards"][0]["compact"] = written;
+            let card = &served(layout, &house(), false)[0];
+            assert_eq!(card.get("compact").and_then(Value::as_bool), kept);
+        }
     }
 
     #[test]

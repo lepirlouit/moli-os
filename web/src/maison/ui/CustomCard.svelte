@@ -86,7 +86,7 @@
   }
 </script>
 
-<section class="card custom" aria-label={card.title ?? t('maison.carte.carte')}>
+<section class="card custom" class:compact={card.compact === true} aria-label={card.title ?? t('maison.carte.carte')}>
   {#if card.title}
     <div class="card-head"><h2><Icon name={card.icon ?? 'home'} size={18} />{card.title}</h2></div>
   {/if}
@@ -233,6 +233,51 @@
   .text small {
     color: var(--ink-2);
     font-size: 13px;
+  }
+
+  /* `compact`: small keys side by side, words only (an alarm clock's
+     − and +), still tall enough for a thumb. */
+  .compact,
+  .compact .row {
+    gap: 6px;
+  }
+
+  .compact .row {
+    grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  }
+
+  .compact .pad {
+    justify-content: center;
+    min-height: 44px;
+    padding: 4px 8px;
+    border-radius: var(--r-sm, 12px);
+    text-align: center;
+  }
+
+  .compact .pad .dot {
+    display: none;
+  }
+
+  .compact .pad.info {
+    background: none;
+  }
+
+  .compact .pad.info b {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .compact .pad.info small {
+    color: var(--ink);
+    font-size: 24px;
+    font-weight: 700;
+  }
+
+  .compact .text b {
+    font-size: 14px;
   }
 
   @media (hover: hover) {

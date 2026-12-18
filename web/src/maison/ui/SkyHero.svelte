@@ -12,11 +12,15 @@
   import { t } from '../../lib/i18n.svelte.js';
   import Icon from './Icon.svelte';
   import WeatherMap from './WeatherMap.svelte';
+  import RadarMap from './RadarMap.svelte';
+  import RainGraph from './RainGraph.svelte';
+  import { radarMap } from '../lib/radar.js';
   import SkyDetail from './SkyDetail.svelte';
   import { readOutside } from '../lib/outside.js';
 
   const out = $derived(home.config?.outdoor ?? {});
   const w = $derived(out.weather);
+  const radar = $derived(!!radarMap(out.radar));
   // Measured when a station speaks (#246); the sky, the day's max/min and
   // the sun stay the forecast's.
   const temperature = $derived(readOutside(value, 'temperature', w));
@@ -51,8 +55,10 @@
 </script>
 
 {#if w}
-  <button class="sky" class:live={sky.map} onclick={() => (open = true)} aria-label={t('maison.meteo.ouvrir', { label: now.label })}>
-    {#if sky.map}
+  <button class="sky" class:live={radar || sky.map} class:radar onclick={() => (open = true)} aria-label={t('maison.meteo.ouvrir', { label: now.label })}>
+    {#if radar}
+      <span class="space" aria-hidden="true"><RadarMap id={out.radar} /></span>
+    {:else if sky.map}
       <span class="space" aria-hidden="true">
         <WeatherMap map={sky.map} {hour} tx={0.5} ty={narrow ? 0.5 : 0.56} quiet planes={planes.on ? planes.list : []} />
       </span>
@@ -69,8 +75,9 @@
         >
       </span>
     </span>
-    {#if line}<span class="outlook">{line}</span>{/if}
+    {#if line && !radar}<span class="outlook">{line}</span>{/if}
   </button>
+  {#if radar}<RainGraph />{/if}
 {/if}
 
 {#if open}
@@ -178,6 +185,12 @@
   @media (max-width: 760px) {
     .sky {
       min-height: 168px;
+    }
+
+    /* Tall enough for the whole country. */
+    .sky.radar {
+      min-height: 0;
+      aspect-ratio: 4 / 3;
     }
   }
 </style>

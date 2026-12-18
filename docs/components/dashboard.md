@@ -131,6 +131,10 @@ telles que les appareils les nomment).
 }
 ```
 
+- `outdoor.radar` (facultatif, `"be"`) : la carte météo devient le radar de pluie de Buienradar
+  (Belgique), les deux heures à venir comprises, avec le graphe de pluie des 8 prochaines heures.
+  C'est le navigateur qui demande les deux à buienradar.nl (usage privé, source citée) ; le graphe
+  envoie la position de la maison arrondie à 5 km environ. Sans ce réglage, rien n'y est demandé.
 - `favorites.cameras[].outdoor` (facultatif, `false`) : cette caméra ne s'affiche pas sur la page
   Dehors (où vont sinon les caméras favorites, sauf une sonnette), seulement sur les autres pages.
   Une caméra d'une pièce extérieure reste montrée par sa pièce.

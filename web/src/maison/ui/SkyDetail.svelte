@@ -10,10 +10,14 @@
   import { t } from '../../lib/i18n.svelte.js';
   import Icon from './Icon.svelte';
   import WeatherMap from './WeatherMap.svelte';
+  import RadarMap from './RadarMap.svelte';
+  import RainGraph from './RainGraph.svelte';
+  import { radarMap } from '../lib/radar.js';
 
   let { onclose } = $props();
 
   const map = $derived(sky.map);
+  const radar = $derived(home.config?.outdoor?.radar);
   const times = $derived(map?.weather?.hours ?? []);
   const offset = $derived(Number(map?.weather?.utc_offset_seconds ?? 0));
   // Now, in the map's hours (it starts at the current hour).
@@ -76,7 +80,13 @@
     <button class="close" onclick={() => dialog.close()} aria-label={t('maison.meteo.fermer')}><Icon name="close" size={22} /></button>
   </header>
 
-  {#if map}
+  {#if radarMap(radar)}
+    <RadarMap id={radar} controls />
+    <div class="legend">
+      <span class="src"><a href="https://www.buienradar.nl" target="_blank" rel="noreferrer">{t('maison.meteo.radar_credit')}</a></span>
+    </div>
+    <RainGraph />
+  {:else if map}
     <div class="frame">
       <WeatherMap {map} hour={shown} planes={flying} picked={pickedId} onpick={(p) => (pickedId = p.id === pickedId ? null : p.id)} />
       <span class="when num">{label}</span>
@@ -310,6 +320,10 @@
     display: grid;
     place-items: center;
     background: var(--surface-2);
+  }
+
+  .src a {
+    color: inherit;
   }
 
   .frame {

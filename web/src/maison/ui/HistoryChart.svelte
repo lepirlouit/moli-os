@@ -10,8 +10,10 @@
    *  window, never while the page is hidden. Configured in `home.json`
    *  (`charts`): 8 points at most, from 1 minute to a week. `shown`: a
    *  point drawn in another unit, `{ point: { unit, factor } }` (a box's
-   *  rates in Mbit/s, whatever their own unit). */
-  let { title, minutes = 60, points = [], shown = {} } = $props();
+   *  rates in Mbit/s, whatever their own unit). `max`: the top of the scale,
+   *  by unit (`{ "W": 5000 }`), so that the curves keep the same size from
+   *  one hour to the next; a value above it still shows. */
+  let { title, minutes = 60, points = [], shown = {}, max = {} } = $props();
 
   const MAX_POINTS = 8;
   const COLORS = ['var(--cool)', 'var(--warm)', 'var(--alert)', 'var(--good)', 'var(--sun)', 'var(--ink-3)', 'var(--warm-ink)', 'var(--ink)'];
@@ -131,7 +133,8 @@
     const vs = g.curves.filter((c) => !hidden.has(c.point)).flatMap((c) => c.pts.map((p) => p[1]));
     if (!vs.length || !span) return null;
     let lo = Math.min(0, ...vs);
-    let hi = Math.max(...vs);
+    const top = max && Object.hasOwn(max, g.unit) ? max[g.unit] : null;
+    let hi = Math.max(...vs, ...(Number.isFinite(top) ? [top] : []));
     if (hi === lo) hi = lo + 1;
     return { lo, hi };
   };

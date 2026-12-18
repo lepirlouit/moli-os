@@ -9,7 +9,7 @@
   import CameraTile from './CameraTile.svelte';
   import { canWrite } from '../lib/capabilities.js';
   import { impulseIcon } from '../lib/icons.js';
-  import { itemTile, contactOpen, splitPoint } from '../lib/custom-card.js';
+  import { itemTile, contactOpen, splitPoint, rowsShown } from '../lib/custom-card.js';
 
   /** One of the house's own cards (home.json `cards`, #343), as the server
    *  served it: bounded, and holding only what this screen may see. Every
@@ -75,6 +75,16 @@
     return v == null || v === '' ? '—' : String(v);
   }
 
+  const rows = $derived(rowsShown(card.rows, (item) => isOn(...splitPoint(item.point))));
+
+  // An hour typed digit by digit changes at each one: sent once it rests.
+  let resting;
+  function setHour(item, hour) {
+    clearTimeout(resting);
+    if (!hour) return;
+    resting = setTimeout(() => act(item.point, hour, `${label(item)} : ${hour}`), 700);
+  }
+
   function pulse(item) {
     act(item.point, 'cycle', t('commun.action', { label: label(item), action: t('commun.volet.impulsion') }));
   }
@@ -90,7 +100,7 @@
   {#if card.title}
     <div class="card-head"><h2><Icon name={card.icon ?? 'home'} size={18} />{card.title}</h2></div>
   {/if}
-  {#each card.rows as row, r (r)}
+  {#each rows as row, r (r)}
     <div class="row">
       {#each row as item, i (i)}
         {@const kind = tile(item)}
@@ -116,6 +126,16 @@
             <span class="dot"><Icon name={live(item) ? (item.icon ?? 'power') : 'offline'} size={20} /></span>
             <span class="text"><b>{label(item)}</b></span>
           </button>
+        {:else if kind === 'time'}
+          <!-- The phone's own clock opens on a touch anywhere on the hour. -->
+          <label class="pad time">
+            <span class="dot"><Icon name={live(item) ? (item.icon ?? 'clock') : 'offline'} size={20} /></span>
+            <span class="text">
+              <b>{label(item)}</b>
+              <small class="num">{shown(item)}</small>
+            </span>
+            <input type="time" aria-label={label(item)} value={shown(item)} disabled={!writable(item)} onclick={(e) => { try { e.currentTarget.showPicker?.(); } catch { /* typed instead */ } }} onchange={(e) => setHour(item, e.currentTarget.value)} />
+          </label>
         {:else if kind === 'missing'}
           <div class="pad off" role="status"><span class="dot"><Icon name="offline" size={20} /></span><span class="text"><b>{label(item)}</b><small>{t('maison.carte.indisponible')}</small></span></div>
         {:else}
@@ -237,6 +257,26 @@
 
   /* `compact`: small keys side by side, words only (an alarm clock's
      − and +), still tall enough for a thumb. */
+  .time {
+    position: relative;
+  }
+
+  /* Every browser draws its own hour field: ours is the text, the field
+     lies over it, unseen, for the touch and the keyboard. */
+  .time input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  .time:focus-within {
+    outline: 3px solid var(--cool);
+    outline-offset: 3px;
+  }
+
   .compact,
   .compact .row {
     gap: 6px;
@@ -258,11 +298,14 @@
     display: none;
   }
 
-  .compact .pad.info {
+  .compact .pad.info,
+  .compact .pad.time {
+    padding: 4px 0;
     background: none;
   }
 
-  .compact .pad.info b {
+  .compact .pad.info b,
+  .compact .pad.time b {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -270,9 +313,10 @@
     clip-path: inset(50%);
   }
 
-  .compact .pad.info small {
+  .compact .pad.info small,
+  .compact .pad.time small {
     color: var(--ink);
-    font-size: 24px;
+    font-size: 22px;
     font-weight: 700;
   }
 

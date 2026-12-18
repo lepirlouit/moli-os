@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { itemTile, contactOpen, splitPoint } from './custom-card.js';
+import { itemTile, contactOpen, splitPoint, rowsShown } from './custom-card.js';
 
 const spec = (key, kind, write = false) => ({ key, kind, access: { read: !write, write }, semantic: 'other' });
 const cycle = { ...spec('impulse', { type: 'enum', values: ['cycle'] }, true), semantic: 'control' };
@@ -14,6 +14,20 @@ test('a point gets the tile its kind asks for', () => {
   assert.equal(itemTile({ point: 'z2m:porte/contact' }, door, 'sensor'), 'binary');
   assert.equal(itemTile({ point: 'z2m:porte/battery' }, door, 'sensor'), 'measure');
   assert.equal(itemTile({ point: 'z2m:porte/nope' }, door, 'sensor'), 'missing', 'a point the device lost');
+});
+
+test('an hour to set is a clock; any other text is only read', () => {
+  const alarm = (value, write = true) => ({ id: 'h:1', points: [spec('value', { type: 'text' }, write)], state: { value: { value } } });
+  assert.equal(itemTile({ point: 'h:1/value' }, alarm('07:50'), 'sensor'), 'time');
+  assert.equal(itemTile({ point: 'h:1/value' }, alarm('07:50', false), 'sensor'), 'value');
+  assert.equal(itemTile({ point: 'h:1/value' }, alarm('25:00'), 'sensor'), 'value');
+  assert.equal(itemTile({ point: 'h:1/value' }, alarm('demain'), 'sensor'), 'value');
+});
+
+test('an item shown only while on goes, and its empty row with it', () => {
+  const rows = [[{ point: 'a/on' }], [{ point: 'b/on', only_on: true }]];
+  assert.deepEqual(rowsShown(rows, () => false), [rows[0]]);
+  assert.deepEqual(rowsShown(rows, () => true), rows);
 });
 
 test('a device keeps its own tile; what is gone says so', () => {

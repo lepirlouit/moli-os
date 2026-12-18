@@ -12,7 +12,8 @@ export function splitPoint(point) {
 
 /** Which tile an item gets: `missing`, `camera`, a device's own tile
  *  (`light`, `cover`, `impulse-device`, `device`), or for a point:
- *  `impulse`, `switch`, `binary` (a contact, a detector), `measure`, `value`.
+ *  `impulse`, `switch`, `binary` (a contact, a detector), `measure`, `time`
+ *  (a text to write holding an hour, « 07:50 »), `value`.
  *  `d` is the item's device, `kind` its `deviceKind`. */
 export function itemTile(item, d, kind) {
   if (item.missing || !d) return 'missing';
@@ -27,8 +28,16 @@ export function itemTile(item, d, kind) {
   if (impulsePoints(d).some((p) => p.key === key)) return 'impulse';
   if (spec.kind?.type === 'binary') return spec.access?.write ? 'switch' : 'binary';
   if (spec.kind?.type === 'numeric') return 'measure';
+  if (spec.kind?.type === 'text' && spec.access?.write && isHour(d.state?.[key]?.value)) return 'time';
   return 'value';
 }
+
+/** « 07:50 », and nothing else. */
+export const isHour = (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+
+/** The rows to draw: an item marked `only_on` shows only while its point is
+ *  on (« Stop » while it rings), and a row left empty goes. */
+export const rowsShown = (rows, on) => rows.map((row) => row.filter((i) => !i.only_on || on(i))).filter((row) => row.length);
 
 /** Whether a door, a gate or a window is open, from its contact point:
  *  Zigbee2MQTT's `contact` is true when closed, Tuya's `doorcontact_state`

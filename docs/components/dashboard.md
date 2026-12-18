@@ -193,7 +193,10 @@ telles que les appareils les nomment).
   - `id` : lettres minuscules, chiffres et tirets (40 au plus), unique ; `title` et `icon`
     facultatifs (`icon` : un nom du jeu d'icônes, sinon celle par défaut).
   - `"compact": true` (facultatif) : petites touches côte à côte, sans icône, et les valeurs en
-    grand sans leur nom (un réveil : l'heure, − et +).
+    grand sans leur nom (un réveil : l'heure et ses jours).
+  - Un texte inscriptible qui tient une heure (`07:50`, une aide `text`) se règle en la touchant :
+    l'horloge du téléphone s'ouvre. `"only_on": true` sur un `point` : l'élément ne s'affiche que
+    quand son interrupteur est allumé (« Couper », pendant que ça sonne).
   - Un élément est **un** de : `point` (`<appareil>/<clé>`, la tuile suit le point : une
     impulsion donne un bouton « Impulsion », un interrupteur une bascule, un capteur binaire
     « Ouvert / Fermé » ou « Oui / Non », une mesure sa valeur et son unité), `device` (l'appareil

@@ -364,6 +364,10 @@ fn resolve(
         out.insert("missing".into(), Value::Bool(true));
     }
     copy_text(item, "name", &mut out);
+    // Shown only while its switch is on (« Stop », while it rings).
+    if item.get("only_on") == Some(&Value::Bool(true)) && out.contains_key("point") {
+        out.insert("only_on".into(), Value::Bool(true));
+    }
     copy_icon(item, &mut out);
     Some(Value::Object(out))
 }
@@ -579,6 +583,20 @@ mod tests {
             let card = &served(layout, &house(), false)[0];
             assert_eq!(card.get("compact").and_then(Value::as_bool), kept);
         }
+    }
+
+    #[test]
+    fn an_item_shown_only_while_on_says_so() {
+        let mut layout = entrance();
+        layout["cards"][0]["rows"][0][1]["only_on"] = json!(true);
+        layout["cards"][0]["rows"][1][0]["only_on"] = json!(true);
+        let rows = &served(layout, &house(), false)[0]["rows"];
+        assert_eq!(rows[0][1]["only_on"], true);
+        assert!(rows[0][0].get("only_on").is_none());
+        assert!(
+            rows[1][0].get("only_on").is_none(),
+            "a camera is not on or off"
+        );
     }
 
     #[test]

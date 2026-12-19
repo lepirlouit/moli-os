@@ -2,6 +2,7 @@
   import { device, value, num } from '../lib/home.svelte.js';
   import { t, locale } from '../../lib/i18n.svelte.js';
   import { scheduleSpec } from '../lib/schedule.js';
+  import { climateKeys } from '../lib/capabilities.js';
   import { seriesPoints, seriesSteps, programmeSteps, extent, scaleOf, linePath, stepPath, valueTicks, timeTicks } from '../lib/valve-history.js';
 
   // What a valve measured and was asked, over the last hours: the temperature, the
@@ -20,7 +21,11 @@
 
   const d = $derived(device(id));
   const spec = $derived(scheduleSpec(d));
-  const unit = $derived(d?.points.find((p) => p.key === 'occupied_heating_setpoint')?.unit ?? '');
+  // A Zigbee valve and a Matter thermostat do not name their measures alike. Kept
+  // as plain strings: a new reading of the valve must not load the curve again.
+  const tempKey = $derived(climateKeys(d).temperature);
+  const targetKey = $derived(climateKeys(d).target);
+  const unit = $derived(d?.points.find((p) => p.key === targetKey)?.unit ?? '');
   let hours = $state(24);
   let loaded = $state(null);
   let failed = $state(false);
@@ -30,9 +35,10 @@
   // A refresh keeps the curve on screen; changing the window or the valve clears it.
   $effect(() => {
     const range = hours;
+    const [measured, asked] = [tempKey, targetKey];
     let live = true;
     const load = () =>
-      Promise.all([read('local_temperature', range, 300), read('occupied_heating_setpoint', range, 1000)])
+      Promise.all([read(measured, range, 300), read(asked, range, 1000)])
         .then(([temp, setpoint]) => {
           if (!live) return;
           loaded = { temp, setpoint };

@@ -44,10 +44,20 @@ const SUSTAINED_MS: u64 = 3 * 60_000;
 const MINUTE_MS: u64 = 60_000;
 /// The same current is not ordered again within this (a car slow to report).
 const REPEAT_MS: u64 = 5 * 60_000;
-/// A start is not ordered again within this (a full car does not draw).
+/// A start is not ordered again within this, doubled each time it did not
+/// make the load draw (a full car answers « complete » and goes to sleep:
+/// each start would wake it up).
 const RESTART_MS: u64 = 15 * 60_000;
-/// After a failed order (a sleeping car woken up), no order for this long.
+/// After a failed order (a sleeping car woken up), no order for this long,
+/// doubled at each failure in a row.
 const QUIET_MS: u64 = 2 * 60_000;
+/// The longest of these waits.
+const BACKOFF_MAX_MS: u64 = 4 * 3_600_000;
+
+/// `base`, doubled `times` times, at most [`BACKOFF_MAX_MS`].
+fn backoff(base: u64, times: u32) -> u64 {
+    base.saturating_mul(1 << times.min(10)).min(BACKOFF_MAX_MS)
+}
 
 pub const MODES: [&str; 4] = ["auto", "heures_creuses", "marche", "arret"];
 
@@ -272,10 +282,13 @@ pub struct Memory {
     /// The relay as last seen (a change by hand restarts `changed`).
     on_seen: Option<bool>,
     /// A modulated load: the last current ordered and when, the last start
-    /// ordered, and no order before `quiet_until` (one just failed).
+    /// ordered and how many in a row did not make it draw, and no order
+    /// before `quiet_until` (one just failed, `failures` in a row).
     amps_ordered: Option<(f64, u64)>,
     start_ordered: Option<u64>,
+    starts: u32,
     quiet_until: u64,
+    failures: u32,
 }
 
 /// Why the load is (or is about to be) on or off.
@@ -291,6 +304,7 @@ pub enum Reason {
     NoGrid,
     Holding,
     Unplugged,
+    Unknown,
 }
 
 impl Reason {
@@ -307,6 +321,7 @@ impl Reason {
             Self::NoGrid => "compteur_absent",
             Self::Holding => "duree_minimale",
             Self::Unplugged => "debranchee",
+            Self::Unknown => "etat_inconnu",
         }
     }
 }
@@ -348,9 +363,18 @@ pub fn decide_current(
     seen: SeenCurrent,
 ) -> (Option<f64>, Reason) {
     account(memory, seen.now, seen.on, seen.offpeak);
+    if seen.on == Some(true) || seen.plugged == Some(false) {
+        memory.starts = 0; // it draws, or a new plug-in: starts are worth it again
+    }
     if seen.plugged == Some(false) {
         memory.surplus_since = None;
         return (None, Reason::Unplugged);
+    }
+    // Declared but not known yet (a car asleep since Moli started): ordering
+    // would wake it up for maybe nothing.
+    if current.plugged.is_some() && seen.plugged.is_none() {
+        memory.surplus_since = None;
+        return (None, Reason::Unknown);
     }
     let max = current.max_a;
     match mode {
@@ -441,7 +465,7 @@ fn orders_for(wanted: f64, seen: SeenCurrent, memory: &Memory) -> (Option<f64>, 
     let start = (seen.on != Some(true)
         && !memory
             .start_ordered
-            .is_some_and(|at| recent(at, RESTART_MS)))
+            .is_some_and(|at| recent(at, backoff(RESTART_MS, memory.starts))))
     .then_some(true);
     (amps, start)
 }
@@ -781,10 +805,14 @@ impl Loads {
                 )
                 .await
             {
-                Ok(()) => memory.amps_ordered = Some((amps, now)),
+                Ok(()) => {
+                    memory.amps_ordered = Some((amps, now));
+                    memory.failures = 0;
+                }
                 Err(e) => {
                     tracing::warn!(load = load.id, error = %e, "driven load: current refused");
-                    memory.quiet_until = now + QUIET_MS;
+                    memory.quiet_until = now + backoff(QUIET_MS, memory.failures);
+                    memory.failures += 1;
                     return;
                 }
             }
@@ -798,13 +826,19 @@ impl Loads {
             {
                 Ok(()) => {
                     memory.changed = now;
+                    memory.failures = 0;
                     if start {
+                        // The one before did not make it draw.
+                        if memory.start_ordered.is_some() {
+                            memory.starts += 1;
+                        }
                         memory.start_ordered = Some(now);
                     }
                 }
                 Err(e) => {
                     tracing::warn!(load = load.id, error = %e, "driven load: order refused");
-                    memory.quiet_until = now + QUIET_MS;
+                    memory.quiet_until = now + backoff(QUIET_MS, memory.failures);
+                    memory.failures += 1;
                 }
             }
         }
@@ -1172,6 +1206,13 @@ mod tests {
             decide_current(&load, &current, "auto", &mut Memory::default(), night),
             (Some(9.0), Reason::TopUp)
         );
+        // The cable not known yet (asleep since Moli started): nothing either.
+        let mut unknown = at(0, -3000.0, false, 0.0);
+        unknown.plugged = None;
+        assert_eq!(
+            decide_current(&load, &current, "marche", &mut memory, unknown),
+            (None, Reason::Unknown)
+        );
         // Unplugged: nothing is ordered, whatever the mode.
         let mut unplugged = at(0, -3000.0, false, 0.0);
         unplugged.plugged = Some(false);
@@ -1206,6 +1247,23 @@ mod tests {
             orders_for(6.0, at(16, -1000.0, false, 6.0), &memory),
             (None, Some(true))
         );
+        // A second start that did not make it draw either: half an hour.
+        memory.start_ordered = Some(at(16, 0.0, false, 0.0).now);
+        memory.starts = 1;
+        assert_eq!(
+            orders_for(6.0, at(40, -1000.0, false, 6.0), &memory),
+            (None, None)
+        );
+        assert_eq!(
+            orders_for(6.0, at(46, -1000.0, false, 6.0), &memory),
+            (None, Some(true))
+        );
+        assert_eq!(backoff(RESTART_MS, 9), BACKOFF_MAX_MS);
+        // Seen drawing: starts are worth it again.
+        let (load, current) = car();
+        decide_current(&load, &current, "auto", &mut memory, at(47, 0.0, true, 6.0));
+        assert_eq!(memory.starts, 0);
+        memory.start_ordered = Some(seen.now);
         // Charging at the current wanted: nothing.
         assert_eq!(
             orders_for(6.0, at(2, -1000.0, true, 6.0), &memory),

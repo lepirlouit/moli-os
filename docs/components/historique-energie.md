@@ -274,7 +274,9 @@ plugged = "tesla:123456789/plugged_in"   # débranchée : rien n'est commandé
   (jamais avant `min_off_minutes`). En heures creuses, le complément (`daily_minutes`) et le
   mode `heures_creuses` chargent à `max_a` ; `marche` charge à `max_a`, `arret` arrête.
   Chaque ordre coûte une requête au cloud de la voiture : une intensité déjà demandée n'est
-  pas redemandée avant 5 min, un démarrage avant 15 min (une voiture pleine répond
-  « complete » et ne tire rien) ; un ordre refusé (voiture endormie qu'on réveille) met la
-  charge en pause 2 min. Sans pince : rien ne bouge (`compteur_absent`). Raison
-  supplémentaire : `debranchee`.
+  pas redemandée avant 5 min, un démarrage avant 15 min, puis 30, 60… jusqu'à 4 h tant
+  qu'il ne fait pas tirer la charge (une voiture pleine répond « complete » et se rendort :
+  chaque démarrage la réveillerait) ; un ordre refusé (voiture endormie qu'on réveille) met
+  la charge en pause 2 min, puis 4, 8… jusqu'à 4 h. Un câble déclaré mais encore inconnu
+  (voiture endormie depuis le démarrage de Moli) : aucun ordre (`etat_inconnu`). Sans
+  pince : rien ne bouge (`compteur_absent`). Raison supplémentaire : `debranchee`.

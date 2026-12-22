@@ -454,5 +454,6 @@
   "energie.prix.toml": "In moli.toml: {list}",
   "energie.prix.compteur": "{name} {price} {cur}/kWh",
   "energie.histo.note_compteurs": "What the meters read.",
-  "energie.solaire.reel.raison.debranchee": "unplugged: nothing to drive"
+  "energie.solaire.reel.raison.debranchee": "unplugged: nothing to drive",
+  "energie.solaire.reel.raison.etat_inconnu": "waiting to hear from the car (asleep)"
 }

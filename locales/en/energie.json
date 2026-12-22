@@ -494,5 +494,6 @@
   "energie.recharge.raison.compteur_absent": "No meter: Moli leaves it alone",
   "energie.recharge.raison.duree_minimale": "Waiting for its minimum time",
   "energie.recharge.raison.debranchee": "Unplugged: nothing to do",
-  "energie.recharge.raison.etat_inconnu": "Asleep: Moli waits to hear from it"
+  "energie.recharge.raison.etat_inconnu": "Asleep: Moli waits to hear from it",
+  "energie.recharge.reveiller": "Wake up"
 }

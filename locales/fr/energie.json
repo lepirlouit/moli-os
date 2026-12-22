@@ -494,5 +494,6 @@
   "energie.recharge.raison.compteur_absent": "Compteur absent : Moli ne touche à rien",
   "energie.recharge.raison.duree_minimale": "Attend sa durée minimale",
   "energie.recharge.raison.debranchee": "Débranchée : rien à faire",
-  "energie.recharge.raison.etat_inconnu": "Endormie : Moli attend de ses nouvelles"
+  "energie.recharge.raison.etat_inconnu": "Endormie : Moli attend de ses nouvelles",
+  "energie.recharge.reveiller": "Réveiller"
 }

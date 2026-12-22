@@ -56,6 +56,7 @@ test('the card shows the car, what Moli does, the modes and the two settings', (
   assert.equal((html.match(/role="radio"/g) ?? []).length, 4);
   assert.match(html, /aria-checked="true"[^>]*>\s*<b[^>]*>Soleil/);
   assert.doesNotMatch(words, /reconnectez/);
+  assert.doesNotMatch(words, /Réveiller/, 'an awake car needs no waking');
 });
 
 test('an unplugged car says so and nothing is aimed at', () => {
@@ -63,6 +64,7 @@ test('an unplugged car says so and nothing is aimed at', () => {
   home.hub.devices = { [car.id]: idle, [load.id]: load };
   const words = text(render(Card, { props: { load: { ...load, state: { ...load.state, reason: { value: 'debranchee' } } } } }).body);
   assert.match(words, /débranchée/);
+  assert.match(words, /Réveiller/);
   assert.match(words, /Débranchée : rien à faire/);
   assert.doesNotMatch(words, /Moli vise/);
 });

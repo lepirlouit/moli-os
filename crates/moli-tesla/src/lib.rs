@@ -112,6 +112,10 @@ const RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 const DEVICES: Duration = Duration::from_secs(30 * 60);
 /// A poll period below this would scratch the API's rate limit.
 const MIN_PERIOD_S: u64 = 10;
+/// After a wake request, the car is looked at this often (s)…
+const WAKE_LOOK_S: u64 = 20;
+/// …for this long, or until it is seen online.
+const WAKE_WATCH: Duration = Duration::from_secs(3 * 60);
 /// While Tesla has the account disabled by its billing limit, retry this
 /// often: the state only ends when the limit is raised or the billing cycle
 /// turns, so hammering it would only burn calls against a closed door.
@@ -427,6 +431,9 @@ struct Car {
     /// session that learned nothing would not learn on the next poll
     /// either, so the question waits for the next start.
     config_asked: bool,
+    /// When Moli last asked Tesla to wake it up: while it has not come
+    /// online, it is looked at every [`WAKE_LOOK_S`] for [`WAKE_WATCH`].
+    woken_at: Option<Instant>,
 }
 
 impl Car {
@@ -548,6 +555,11 @@ async fn discover(
         // and the parking clock must not restart on every discover. A car
         // that was asleep (or seen for the first time) is read again.
         let carried = previous.get(&id).filter(|p| p.awake && v.awake);
+        // Kept until the car is seen online (a wake takes seconds).
+        let woken_at = previous
+            .get(&id)
+            .and_then(|p| p.woken_at)
+            .filter(|_| !v.awake);
         cars.insert(
             id,
             Car {
@@ -560,6 +572,7 @@ async fn discover(
                 read: carried.is_some_and(|p| p.read),
                 read_at: carried.and_then(|p| p.read_at),
                 config_asked: carried.is_some_and(|p| p.config_asked),
+                woken_at,
             },
         );
     }
@@ -837,7 +850,12 @@ async fn poll_with_patience(
 /// parked, and a parked car costs the cheap `/vehicles` state probe, not the
 /// full `vehicle_data` pull.
 fn period_of(cars: &HashMap<DeviceId, Car>, config: &Config) -> Duration {
-    let value = if cars.values().any(|c| c.charging) {
+    let waking = cars
+        .values()
+        .any(|c| !c.awake && c.woken_at.is_some_and(|at| at.elapsed() < WAKE_WATCH));
+    let value = if waking {
+        WAKE_LOOK_S
+    } else if cars.values().any(|c| c.charging) {
         config.poll_charging_s
     } else if cars.values().any(|c| c.awake) {
         config.poll_idle_s
@@ -1268,6 +1286,7 @@ async fn wake_car(
     match api::wake_up(config.api_host.as_str(), token, &car.id).await {
         Ok(_) => {
             car.read = false;
+            car.woken_at = Some(Instant::now());
             command.reply(Ok(()));
             None
         }
@@ -1313,7 +1332,10 @@ async fn order_car(
         }
         return match api::wake_up(host, token, &car.id).await {
             Err(e) if session_level(&e) => Err(Ordered::Session(e)),
-            _ => Err(Ordered::Retry(moli_i18n::tr!("pilotes.tesla.endormie"))),
+            _ => {
+                car.woken_at = Some(Instant::now());
+                Err(Ordered::Retry(moli_i18n::tr!("pilotes.tesla.endormie")))
+            }
         };
     }
     let until = tokio::time::Instant::from_std(deadline);
@@ -1708,6 +1730,7 @@ mod tests {
                 read: true,
                 read_at: Some(Instant::now()),
                 config_asked: false,
+                woken_at: None,
             },
         )]);
         assert_eq!(
@@ -1726,9 +1749,45 @@ mod tests {
                 read: true,
                 read_at: Some(Instant::now()),
                 config_asked: false,
+                woken_at: None,
             },
         )]);
         assert_eq!(period_of(&charging, &config), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_car_asked_to_wake_up_is_looked_at_closely_for_a_while() {
+        let config = Config {
+            api_host: "fleet-api.prd.eu.vn.cloud.tesla.com".into(),
+            auth_host: "auth.tesla.com".into(),
+            redirect_uri: "https://example.com/moli-tesla".into(),
+            partner_domain: String::new(),
+            poll_charging_s: 60,
+            poll_idle_s: 180,
+            poll_asleep_s: 3600,
+            vehicles: Vec::new(),
+        };
+        let car = |woken_at| Car {
+            id: "1".into(),
+            name: "Tesla".into(),
+            vin: None,
+            badge: None,
+            awake: false,
+            charging: false,
+            read: false,
+            read_at: None,
+            config_asked: false,
+            woken_at,
+        };
+        let id = DeviceId::from("tesla:1");
+        let waking = HashMap::from([(id.clone(), car(Some(Instant::now())))]);
+        assert_eq!(
+            period_of(&waking, &config),
+            Duration::from_secs(WAKE_LOOK_S)
+        );
+        let long_ago = Instant::now().checked_sub(WAKE_WATCH * 2);
+        let asleep = HashMap::from([(id, car(long_ago))]);
+        assert_eq!(period_of(&asleep, &config), Duration::from_secs(3600));
     }
 
     #[test]
@@ -1744,6 +1803,7 @@ mod tests {
             read: true,
             read_at: Some(now),
             config_asked: false,
+            woken_at: None,
         };
         // Asleep: never read, even with a stale timestamp.
         car.awake = false;
@@ -1791,6 +1851,7 @@ mod tests {
                 read: false,
                 read_at: None,
                 config_asked: false,
+                woken_at: None,
             },
         )]);
         assert_eq!(

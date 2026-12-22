@@ -53,6 +53,11 @@ const RESTART_MS: u64 = 15 * 60_000;
 const QUIET_MS: u64 = 2 * 60_000;
 /// The longest of these waits.
 const BACKOFF_MAX_MS: u64 = 4 * 3_600_000;
+/// A stop is not ordered again within this: the car's own word, read soon
+/// after, says whether it took it.
+const RESTOP_MS: u64 = 60_000;
+/// The phones hear of a charge Moli had to cut at most once in this.
+const ALERT_MS: u64 = 3_600_000;
 
 /// `base`, doubled `times` times, at most [`BACKOFF_MAX_MS`].
 fn backoff(base: u64, times: u32) -> u64 {
@@ -289,6 +294,12 @@ pub struct Memory {
     starts: u32,
     quiet_until: u64,
     failures: u32,
+    /// Moli started the charge that runs (its minimum run time holds); a
+    /// charge started by someone else is cut at once when it should not run.
+    started: bool,
+    stop_ordered: Option<u64>,
+    /// When the phones last heard of a charge Moli cut.
+    alerted: Option<u64>,
 }
 
 /// Why the load is (or is about to be) on or off.
@@ -366,6 +377,9 @@ pub fn decide_current(
     if seen.on == Some(true) || seen.plugged == Some(false) {
         memory.starts = 0; // it draws, or a new plug-in: starts are worth it again
     }
+    if seen.on == Some(false) {
+        memory.started = false;
+    }
     if seen.plugged == Some(false) {
         memory.surplus_since = None;
         return (None, Reason::Unplugged);
@@ -407,7 +421,9 @@ pub fn decide_current(
         let down = (error / current.volts).ceil().clamp(1.0, current.step_a);
         let next = now_a - down;
         if next < current.min_a {
-            if since_change < u64::from(load.min_on_minutes) * MINUTE_MS {
+            // Only a charge Moli started is held: one started by someone
+            // else (an app, the car's schedule) is cut at once.
+            if memory.started && since_change < u64::from(load.min_on_minutes) * MINUTE_MS {
                 return (None, Reason::Holding);
             }
             return (Some(0.0), Reason::Buying);
@@ -452,7 +468,10 @@ fn orders_for(wanted: f64, seen: SeenCurrent, memory: &Memory) -> (Option<f64>, 
         return (None, None);
     }
     if wanted <= 0.0 {
-        return (None, (seen.on == Some(true)).then_some(false));
+        let restop = memory
+            .stop_ordered
+            .is_some_and(|at| seen.now.saturating_sub(at) < RESTOP_MS);
+        return (None, (seen.on == Some(true) && !restop).then_some(false));
     }
     let recent = |at: u64, window: u64| seen.now.saturating_sub(at) < window;
     // Whole amperes: closer than half an ampere is the same current.
@@ -928,6 +947,13 @@ impl Loads {
                             memory.starts += 1;
                         }
                         memory.start_ordered = Some(now);
+                        memory.started = true;
+                    } else {
+                        memory.stop_ordered = Some(now);
+                        if !memory.started && alert_due(memory, now) {
+                            memory.alerted = Some(now);
+                            self.alert(load, reason);
+                        }
                     }
                 }
                 Err(e) => {
@@ -937,6 +963,64 @@ impl Loads {
                 }
             }
         }
+    }
+}
+
+/// Whether the phones may hear of a cut charge again.
+fn alert_due(memory: &Memory, now: u64) -> bool {
+    memory
+        .alerted
+        .is_none_or(|at| now.saturating_sub(at) >= ALERT_MS)
+}
+
+/// Why Moli cut a charge, in words.
+fn cut_why(reason: Reason) -> String {
+    match reason {
+        Reason::Stopped => moli_i18n::tr!("serveur.energie.charge.pourquoi_arret"),
+        Reason::OffPeak => moli_i18n::tr!("serveur.energie.charge.pourquoi_heures_creuses"),
+        _ => moli_i18n::tr!("serveur.energie.charge.pourquoi_soleil"),
+    }
+}
+
+impl Loads {
+    /// The phones (or, with none paired, the dashboard) hear that a charge
+    /// started by someone else was cut, and why.
+    fn alert(&self, load: &LoadConfig, reason: Reason) {
+        let title = moli_i18n::tr!("serveur.energie.charge.coupee_titre", nom = load.name);
+        let message = moli_i18n::tr!(
+            "serveur.energie.charge.coupee",
+            nom = load.name,
+            raison = cut_why(reason)
+        );
+        let phones = self.hub.writable_points("push");
+        let from = format!("charge « {} »", load.name);
+        if phones.is_empty() {
+            self.hub.notice(moli_core::Notice {
+                title: Some(title),
+                message,
+                from: Some(from),
+                ts: now_ms(),
+                to: None,
+            });
+            return;
+        }
+        let hub = self.hub.clone();
+        let text = format!("{title}\n{message}");
+        tokio::spawn(async move {
+            for point in phones {
+                if let Err(e) = hub
+                    .command(
+                        &point,
+                        Value::Text(text.clone().into()),
+                        Origin::System,
+                        Some(from.clone()),
+                    )
+                    .await
+                {
+                    tracing::warn!(point = %point, error = %e, "driven load: phone not told");
+                }
+            }
+        });
     }
 }
 
@@ -1322,6 +1406,54 @@ mod tests {
             decide_current(&load, &current, "auto", &mut memory, blind),
             (None, Reason::NoGrid)
         );
+    }
+
+    #[test]
+    fn a_charge_started_by_someone_else_is_cut_at_once() {
+        let (mut load, current) = car();
+        load.min_on_minutes = 10;
+        // Moli moved the current a minute ago; the car charges at 1 A at
+        // night, started by an app: cut now, not in ten minutes.
+        let mut memory = Memory {
+            changed: at(0, 0.0, true, 1.0).now,
+            ..Memory::default()
+        };
+        let seen = at(1, 300.0, true, 1.0);
+        assert_eq!(
+            decide_current(&load, &current, "auto", &mut memory, seen),
+            (Some(0.0), Reason::Buying)
+        );
+        // A charge Moli started keeps its minimum run time.
+        memory.started = true;
+        assert_eq!(
+            decide_current(&load, &current, "auto", &mut memory, seen),
+            (None, Reason::Holding)
+        );
+        // Seen stopped: whoever starts it next is someone else again.
+        decide_current(
+            &load,
+            &current,
+            "auto",
+            &mut memory,
+            at(2, 300.0, false, 1.0),
+        );
+        assert!(!memory.started);
+        // A stop is not sent again before the car could say it took it.
+        assert_eq!(orders_for(0.0, seen, &memory), (None, Some(false)));
+        memory.stop_ordered = Some(seen.now);
+        assert_eq!(
+            orders_for(0.0, at(1, 300.0, true, 1.0), &memory),
+            (None, None)
+        );
+        assert_eq!(
+            orders_for(0.0, at(3, 300.0, true, 1.0), &memory),
+            (None, Some(false))
+        );
+        // The phones hear of it at most once an hour.
+        assert!(alert_due(&memory, seen.now));
+        memory.alerted = Some(seen.now);
+        assert!(!alert_due(&memory, at(30, 0.0, true, 1.0).now));
+        assert!(alert_due(&memory, at(61, 0.0, true, 1.0).now));
     }
 
     #[test]

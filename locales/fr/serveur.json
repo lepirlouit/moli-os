@@ -220,5 +220,10 @@
   "serveur.energie.charge.cible": "Cible au compteur",
   "serveur.energie.charge.max": "Intensité maximale",
   "serveur.energie.charge.intensite": "Intensité voulue",
-  "serveur.energie.charge.pilote": "Appareil piloté"
+  "serveur.energie.charge.pilote": "Appareil piloté",
+  "serveur.energie.charge.coupee_titre": "Recharge de {nom} coupée",
+  "serveur.energie.charge.coupee": "{nom} chargeait alors qu'elle ne devait pas ({raison}) : Moli a coupé la charge. Pour la laisser charger, choisis « Maintenant » dans la carte Recharge.",
+  "serveur.energie.charge.pourquoi_arret": "mode Arrêt",
+  "serveur.energie.charge.pourquoi_heures_creuses": "mode Nuit, hors des heures creuses",
+  "serveur.energie.charge.pourquoi_soleil": "mode Soleil, sans assez de soleil"
 }

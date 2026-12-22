@@ -220,5 +220,10 @@
   "serveur.energie.charge.cible": "Meter target",
   "serveur.energie.charge.max": "Highest current",
   "serveur.energie.charge.intensite": "Current wanted",
-  "serveur.energie.charge.pilote": "Driven device"
+  "serveur.energie.charge.pilote": "Driven device",
+  "serveur.energie.charge.coupee_titre": "{nom}'s charge cut",
+  "serveur.energie.charge.coupee": "{nom} was charging when it should not ({raison}): Moli cut the charge. To let it charge, choose « Now » in the Charging card.",
+  "serveur.energie.charge.pourquoi_arret": "Off mode",
+  "serveur.energie.charge.pourquoi_heures_creuses": "Night mode, outside off-peak hours",
+  "serveur.energie.charge.pourquoi_soleil": "Sun mode, not enough sun"
 }

@@ -1448,7 +1448,7 @@
   "pilotes.tesla.injoignable": "Tesla is unreachable ({cause})",
   "pilotes.tesla.point_refuse": "Tesla's token endpoint refused ({status})",
   "pilotes.tesla.sans_json": "Tesla answered {status} without JSON",
-  "pilotes.tesla.lecture_seule": "the Tesla car is read, not ordered from yet: signed commands will come in a later version",
+  "pilotes.tesla.lecture_seule": "this point of the Tesla car is read only: only charging (start, stop) and its current can be ordered",
   "pilotes.tesla.batterie": "Battery level",
   "pilotes.tesla.autonomie": "Range",
   "pilotes.tesla.en_recharge": "Charging",
@@ -1470,5 +1470,14 @@
   "pilotes.calendar.premiere_lecture": "Calendar “{nom}”: first read under way, its events arrive within the minute",
   "pilotes.calendar.famille_illisible": "Calendar: the family book ({fichier}) cannot be read ({erreur}); its quiet days read before still count",
   "pilotes.calendar.vacances_absentes": "Calendar: the school holidays of zone {zone} are not there yet ({fichier}): open the Family page once to download them",
-  "pilotes.calendar.vacances_illisibles": "Calendar: the school holidays ({fichier}) cannot be read ({erreur})"
+  "pilotes.calendar.vacances_illisibles": "Calendar: the school holidays ({fichier}) cannot be read ({erreur})",
+  "pilotes.tesla.intensite": "Charging current",
+  "pilotes.tesla.sans_cle": "no Tesla command key in the vault (command_key): the car is read, not ordered",
+  "pilotes.tesla.cle_illisible": "the Tesla command key in the vault is not a readable P-256 private key",
+  "pilotes.tesla.sans_vin": "Tesla did not give this car's VIN: it cannot take signed orders",
+  "pilotes.tesla.endormie": "the car is asleep: wake-up requested, the order will be possible in about a minute",
+  "pilotes.tesla.delai": "the car did not answer in time: try again",
+  "pilotes.tesla.ordre_echoue": "the order to the car did not go through: {why}",
+  "pilotes.tesla.refus_voiture": "the car refused the order ({why})",
+  "pilotes.tesla.cle_inconnue": "the car does not know the house's command key: pair it (virtual key) from the Tesla app"
 }

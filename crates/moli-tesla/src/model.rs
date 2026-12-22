@@ -1,6 +1,6 @@
 //! What Tesla's API says, in Moli's words: the account's vehicles and what
-//! a car reports, normalized to SI units. Read-only: the car's orders will
-//! come as signed commands in a later version.
+//! a car reports, normalized to SI units, and the two charging orders a car
+//! takes (signed: see `command`).
 
 use moli_core::{Access, Kind, PointSpec, Semantic, Unit};
 use serde_json::Value as Json;
@@ -12,6 +12,8 @@ pub struct Vehicle {
     pub id: i64,
     /// What the owner named the car.
     pub name: String,
+    /// The VIN: what a signed order is addressed and bound to.
+    pub vin: Option<String>,
     /// `"model3"`, `"modely"`, … (the badge, when the API knows it).
     pub car_type: Option<String>,
     /// `false` unless the API reports the car `online` (asleep, offline, …):
@@ -77,6 +79,11 @@ pub fn vehicles_of(answer: &Json) -> Vec<Vehicle> {
                     .or_else(|| v.get("nickname").and_then(Json::as_str))
                     .unwrap_or("Tesla")
                     .to_owned(),
+                vin: v
+                    .get("vin")
+                    .and_then(Json::as_str)
+                    .filter(|vin| !vin.is_empty())
+                    .map(str::to_owned),
                 car_type: v.get("car_type").and_then(Json::as_str).map(str::to_owned),
                 awake: v
                     .get("vehicle_state")
@@ -96,6 +103,9 @@ pub struct Readings {
     pub range_km: Option<f64>,
     pub charging: Option<bool>,
     pub charge_power_w: Option<f64>,
+    /// The current the car asks of the charger, in amperes
+    /// (`charge_current_request`): what the `charge_amps` order sets.
+    pub charge_amps: Option<f64>,
     pub plugged: Option<bool>,
     pub doors_locked: Option<bool>,
     pub sentry: Option<bool>,
@@ -190,6 +200,7 @@ pub fn readings_of(answer: &Json) -> Readings {
         // The API's `charger_power` is reported in kilowatts; the point is in
         // watts, so the kilowatts are scaled up on the way in.
         charge_power_w: num(charge.and_then(|c| c.get("charger_power"))).map(|kw| kw * 1000.0),
+        charge_amps: num(charge.and_then(|c| c.get("charge_current_request"))),
         plugged: plugged_of(charge),
         doors_locked: locked_of(state),
         sentry: sentry_of(state),
@@ -284,10 +295,43 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The points a car offers, in this order: its readings, all read-only.
+/// The highest charging current an order may ask: a car's own maximum is
+/// lower (the car clamps to its charger), 48 A is the most any wall
+/// connector gives.
+pub const MAX_AMPS: f64 = 48.0;
+
+/// The points a car offers, in this order: its readings, then its charging
+/// orders (they are read back too: the car reports what it was told).
 #[must_use]
 pub fn points() -> Vec<PointSpec> {
-    readings()
+    let mut points = readings();
+    for p in &mut points {
+        if &*p.key == "charging" {
+            // Start or stop the charge: the order is signed, the reading
+            // stays the car's own word.
+            p.access = Access {
+                read: true,
+                write: true,
+            };
+            p.semantic = Semantic::OnOff;
+        }
+    }
+    points.push(PointSpec {
+        key: "charge_amps".into(),
+        label: moli_i18n::tr!("pilotes.tesla.intensite").into(),
+        kind: Kind::Numeric {
+            min: Some(0.0),
+            max: Some(MAX_AMPS),
+            step: Some(1.0),
+        },
+        access: Access {
+            read: true,
+            write: true,
+        },
+        unit: Some(Unit::Ampere),
+        semantic: Semantic::Current,
+    });
+    points
 }
 
 /// What the car says (read-only), in the order the dashboard shows it.
@@ -721,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn the_points_are_the_readings_and_nothing_to_write() {
+    fn the_points_are_the_readings_and_two_charging_orders() {
         let points = points();
         let keys: Vec<&str> = points.iter().map(|p| p.key.as_ref()).collect();
         assert_eq!(
@@ -736,7 +780,8 @@ mod tests {
                 "sentry",
                 "awake",
                 "inside_temp",
-                "outside_temp"
+                "outside_temp",
+                "charge_amps"
             ]
         );
         assert!(matches!(points[0].semantic, Semantic::Battery));
@@ -745,11 +790,24 @@ mod tests {
         assert_eq!(&*doors.key, "doors_locked");
         assert!(doors.access.read && !doors.access.write);
         assert!(matches!(doors.semantic, Semantic::Lock));
-        // Read-only for now: no point of the car can be written (the signed
-        // commands will come in a later version).
-        assert!(
-            points.iter().all(|p| p.access.read && !p.access.write),
-            "every point is read-only"
-        );
+        // Only the charge and its current are ordered (signed); every point
+        // is read, the doors never written.
+        let written: Vec<&str> = points
+            .iter()
+            .filter(|p| p.access.write)
+            .map(|p| p.key.as_ref())
+            .collect();
+        assert_eq!(written, vec!["charging", "charge_amps"]);
+        assert!(points.iter().all(|p| p.access.read));
+        let amps = points.last().unwrap();
+        assert!(matches!(amps.unit, Some(Unit::Ampere)));
+        assert!(matches!(
+            amps.kind,
+            Kind::Numeric {
+                min: Some(0.0),
+                max: Some(MAX_AMPS),
+                step: Some(1.0)
+            }
+        ));
     }
 }

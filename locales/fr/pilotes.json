@@ -1448,7 +1448,7 @@
   "pilotes.tesla.injoignable": "Tesla est injoignable ({cause})",
   "pilotes.tesla.point_refuse": "le point de jeton de Tesla a refusé ({status})",
   "pilotes.tesla.sans_json": "Tesla a répondu {status} sans JSON",
-  "pilotes.tesla.lecture_seule": "la voiture Tesla se lit, mais ne s'ordonne pas encore : les commandes signées arriveront dans une prochaine version",
+  "pilotes.tesla.lecture_seule": "ce point de la voiture Tesla se lit seulement : seules la recharge (marche, arrêt) et son intensité se commandent",
   "pilotes.tesla.batterie": "Niveau de batterie",
   "pilotes.tesla.autonomie": "Autonomie",
   "pilotes.tesla.en_recharge": "En recharge",
@@ -1470,5 +1470,14 @@
   "pilotes.calendar.premiere_lecture": "Calendrier « {nom} » : première lecture en cours, ses événements arrivent dans la minute",
   "pilotes.calendar.famille_illisible": "Calendrier : le carnet de la famille ({fichier}) ne se lit pas ({erreur}) ; ses jours calmes lus avant restent comptés",
   "pilotes.calendar.vacances_absentes": "Calendrier : les vacances scolaires de la zone {zone} ne sont pas encore là ({fichier}) : ouvrir la page Famille une fois pour les télécharger",
-  "pilotes.calendar.vacances_illisibles": "Calendrier : les vacances scolaires ({fichier}) ne se lisent pas ({erreur})"
+  "pilotes.calendar.vacances_illisibles": "Calendrier : les vacances scolaires ({fichier}) ne se lisent pas ({erreur})",
+  "pilotes.tesla.intensite": "Intensité de recharge",
+  "pilotes.tesla.sans_cle": "aucune clé de commande Tesla dans le coffre (command_key) : la voiture se lit, mais ne se commande pas",
+  "pilotes.tesla.cle_illisible": "la clé de commande Tesla du coffre n'est pas une clé privée P-256 lisible",
+  "pilotes.tesla.sans_vin": "Tesla n'a pas donné le numéro de série (VIN) de cette voiture : elle ne peut pas recevoir d'ordre signé",
+  "pilotes.tesla.endormie": "la voiture dort : réveil demandé, l'ordre sera possible dans une minute environ",
+  "pilotes.tesla.delai": "la voiture n'a pas répondu à temps : réessaie",
+  "pilotes.tesla.ordre_echoue": "l'ordre à la voiture n'a pas abouti : {why}",
+  "pilotes.tesla.refus_voiture": "la voiture a refusé l'ordre ({why})",
+  "pilotes.tesla.cle_inconnue": "la voiture ne connaît pas la clé de commande de la maison : associe-la (clé virtuelle) depuis l'application Tesla"
 }

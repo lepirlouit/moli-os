@@ -2,9 +2,9 @@
 
 1. Prévenir la personne : Moli lira la voiture (batterie, autonomie, recharge, portes,
    vigie, températures) via l'API officielle de Tesla, avec son compte ; Moli
-   apparaîtra dans la liste des clients du compte, comme l'appli officielle. La
-   voiture se lit seule pour l'instant : les commandes signées (charge, verrou, vigie)
-   arriveront dans une version prochaine.
+   apparaîtra dans la liste des clients du compte, comme l'appli officielle. Avec une
+   clé de commande (étape 4), Moli peut aussi démarrer ou arrêter la recharge et en
+   régler l'intensité ; jamais ouvrir la voiture.
 2. Déclarer `kind = "tesla"` dans `moli.toml` (les hôtes par défaut conviennent en
    Europe ; `api.tesla.cn` en Chine) ; `moli-os check-config`, redémarrer. Le pilote
    attend la connexion (« Connecte le compte Tesla… ») et affiche l'adresse à ouvrir.
@@ -19,8 +19,11 @@
    connexion fraîche s'affiche.
 4. Vérifier les secrets au besoin : une application personnelle (developer.tesla.com)
    se passe avec `moli-os secrets set tesla client_id …` puis `client_secret` (valeur
-   par un tube).
+   par un tube). Pour la recharge, la clé de commande : `moli-os secrets set tesla
+   command_key` (le fichier PEM par un tube, jamais affiché), clé déjà associée à la
+   voiture comme clé virtuelle.
 5. Tester : la voiture apparaît dans la maison (appareil `tesla:<id>`, points
    batterie/autonomie/recharge/portes/vigie/températures) et ses valeurs se
-   rafraîchissent. Aucun bouton de commande n'existe pour l'instant (les voitures
-   récentes exigent des commandes signées) : une écriture essuyée est refusée net.
+   rafraîchissent. Avec la clé : régler `charge_amps` sur une voiture branchée et
+   éveillée, la voiture le confirme à la lecture suivante ; puis remettre la valeur
+   d'avant.

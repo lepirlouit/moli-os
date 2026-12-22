@@ -113,6 +113,8 @@ md-5 = "0.11"
 libc = "0.2"
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 ring = "0.17"
+# Tesla's signed commands: ECDH on P-256 (already in the tree through matter-crypto, same features).
+p256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "pkcs8"] }
 # Moli's ADB key (RSA, the TV's format): already in the tree through x509-parser.
 num-bigint = "0.5"
 num-traits = "0.2"

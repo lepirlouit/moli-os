@@ -2,8 +2,8 @@
 id = "tesla"
 name = "Voiture Tesla (API officielle)"
 # Official: Tesla's owner API, the same one the car's own app uses. Battery,
-# range, charging, doors and sentry — read-only for now: recent cars refuse
-# unsigned commands, and the signed ones will come in a later version. The
+# range, charging, doors and sentry, and two signed charging orders (start or
+# stop, current) with the house's command key — never the doors. The
 # account is connected once from the dashboard (owner-only PKCE sign-in, the
 # pasted callback is state-bound and redacted from the journal); the refresh
 # token it rotates is kept in the encrypted secret store. Sign-out erases the
@@ -25,7 +25,9 @@ ports = []
 # client_id est obligatoire (l'application personnelle developer.tesla.com ; le client
 # public partagé a été retiré par Tesla en 2026), client_secret seulement si Tesla en
 # donne un à l'application.
-secrets = ["refresh_token", "client_id", "client_secret"]
+# command_key (facultatif) : la clé privée P-256 associée à la voiture comme clé
+# virtuelle ; sans elle, la voiture se lit seulement.
+secrets = ["refresh_token", "client_id", "client_secret", "command_key"]
 vars = []
 options = []
 

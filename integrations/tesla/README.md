@@ -2,11 +2,13 @@
 
 Moli lit la voiture de la maison par l'API officielle de Tesla (celle que l'appli
 officielle utilise) : niveau de batterie, autonomie, recharge en cours, puissance de
-charge, prises branchées, portes verrouillées, mode vigie, températures. La voiture se
-lit, mais ne s'ordonne pas encore : les voitures récentes refusent toute commande non
-signée (Vehicle Command Protocol) ; les commandes signées — démarrer et stopper la
-charge, verrouiller et déverrouiller, mode vigie on/off — arriveront dans une version
-prochaine.
+charge, prises branchées, portes verrouillées, mode vigie, températures. Et elle
+reçoit deux ordres, pour la recharge : la démarrer ou l'arrêter, et régler son
+intensité. Les voitures récentes refusent toute commande non signée : Moli signe ses
+ordres (Vehicle Command Protocol) avec la clé de commande de la maison, la clé
+virtuelle que le propriétaire a associée à la voiture. Sans cette clé, la voiture se
+lit seulement. Le verrou et la vigie restent en lecture : aucun ordre ne peut ouvrir
+la voiture.
 
 Ce pilote n'est affilié à Tesla en rien. Chacun crée sa propre application avec son
 compte développeur Tesla — la relation avec Tesla reste entre la personne et Tesla, et
@@ -129,9 +131,40 @@ pas pu être conservé : reconnecter le compte) et `error`.
 | `sentry` | mode vigie actif |
 | `awake` | la voiture répond (faux quand elle est endormie) |
 | `inside_temp`, `outside_temp` | températures (°C ; les °F sont convertis) |
+| `charge_amps` | intensité de recharge demandée (A) |
 
-Tous les points sont en lecture seule : la voiture ne reçoit aucune commande de Moli
-pour l'instant (voir Limites).
+Deux points s'écrivent, par un ordre signé : `charging` (vrai démarre la recharge,
+faux l'arrête) et `charge_amps` (l'intensité, de 0 à 48 A en ampères entiers ; la
+voiture borne elle-même au maximum de sa borne). Les autres points sont en lecture
+seule.
+
+### Commandes signées
+
+- **La clé** : une clé privée P-256 (PEM, `EC PRIVATE KEY` ou PKCS#8), dans le coffre
+  sous `command_key` (`moli-os secrets set tesla command_key`, valeur par un tube).
+  Sa clé publique doit être associée à la voiture comme clé virtuelle (lien
+  `https://tesla.com/_ak/<domaine de l'application>` ouvert sur le téléphone qui a
+  l'appli Tesla) et publiée sur le domaine de l'application. Une clé déjà associée
+  par un autre logiciel (celle de l'intégration Tesla Fleet de Home Assistant, par
+  exemple) sert telle quelle.
+- **Les droits du compte** : la connexion demande `vehicle_charging_cmds`, en plus
+  de la lecture. Un compte connecté avant cette version doit se reconnecter une
+  fois. `vehicle_cmds` n'est jamais demandé : le même jeton ne peut pas ouvrir les
+  portes.
+- **Le protocole** suit la spécification de Tesla (`vehicle-command`,
+  `pkg/protocol/protocol.md`) : poignée de main par voiture (réponse
+  authentifiée), clé partagée ECDH, ordre signé comme le SDK officiel le fait par
+  HTTP (AES-GCM détaché quand la voiture le prend en charge, HMAC-SHA256 sinon),
+  réponse de la voiture chiffrée et vérifiée. La session est gardée 20 min, pour ne
+  pas refaire la poignée de main à chaque ordre.
+- **Une voiture endormie** n'est pas réveillée en silence pendant un ordre : Moli
+  demande le réveil et répond « la voiture dort », l'ordre passera une minute plus
+  tard. Un arrêt de recharge sur une voiture endormie est déjà acquis : rien n'est
+  envoyé.
+- **Ce que dit l'ordre** : un ordre refusé par la voiture (câble débranché…) est
+  refusé avec la raison de la voiture ; démarrer une recharge qui tourne déjà, ou
+  arrêter une recharge qui ne tourne pas, réussit. Un ordre parti sans réponse à
+  temps est « issue inconnue » : il n'est pas renvoyé tout seul.
 
 Unités : l'API Tesla renvoie toujours les valeurs d'autonomie en miles, même pour
 une voiture réglée en kilomètres — Moli les convertit systématiquement en km.
@@ -146,13 +179,12 @@ Les températures suivent les réglages de la voiture (les °F sont convertis en
 - `charge_power` est lue dans `charger_power` (le « Charging Power » de la
   télémétrie) : c'est le seul nom supposé de l'implémentation. Si votre réponse de
   l'API ne le porte pas, le point reste vide — tout le reste est lu tel quel.
-- La voiture ne reçoit aucune commande de Moli pour l'instant : les voitures récentes
-  exigent des commandes signées par l'appli officielle (Vehicle Command Protocol) et
-  refusent toute commande REST non signée — essayé pour de vrai le 16 décembre 2026
-  sur une Model Y (verrouiller, arrêter la charge, démarrer la charge : les trois
-  refusées par la voiture, avec le même message). Les commandes signées arriveront
-  dans une version prochaine ; tant qu'elles n'existent pas, le pilote est en lecture
-  seule et une écriture essuyée est refusée net.
+- Les voitures récentes refusent toute commande REST non signée — essayé pour de vrai
+  le 16 décembre 2026 sur une Model Y (verrouiller, arrêter la charge, démarrer la
+  charge : les trois refusées par la voiture, avec le même message). D'où les ordres
+  signés (voir Commandes signées). Chaque ordre et chaque poignée de main est une
+  requête payante de la Fleet API : un automatisme qui règle l'intensité doit le
+  faire quand elle change, pas à chaque seconde.
 - L'état est relu avec les périodes ci-dessus : en recharge, chaque cycle
   (5 min) sonde `/vehicles` puis lit la voiture en entier (`vehicle_data`) ; au
   repos, une lecture complète est demandée au plus une fois toutes les 30 min,
@@ -182,8 +214,8 @@ Les températures suivent les réglages de la voiture (les °F sont convertis en
   batterie/autonomie/recharge/portes/vigie/températures, rafraîchi en continu. Les
   commandes, elles, ont été essayées le 16 décembre 2026 (verrouiller, démarrer et
   arrêter la charge) et refusées par la voiture (« Tesla Vehicle Command Protocol
-  required ») : d'où le pilote en lecture seule, et les commandes signées pour une
-  version prochaine.
+  required ») : d'où les ordres signés. Ceux-ci sont vérifiés sur les vecteurs de test
+  publiés par Tesla ; leur essai sur une vraie voiture est à faire.
 - Le cas où le compte est désactivé par sa limite de facturation (403
   `EXCEEDED_LIMIT`) a été rencontré pour de vrai : le pilote se gare et reprend
   seul quand le compte est réactivé.

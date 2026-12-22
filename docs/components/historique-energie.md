@@ -263,6 +263,7 @@ point = "tesla:123456789/charge_amps"
 max_a = 9                                # la limite de la ligne ou de la borne
 target_grid_w = -75                      # viser un peu d'injection plutôt que d'achat
 plugged = "tesla:123456789/plugged_in"   # débranchée : rien n'est commandé
+drawn = "prise:abc/power"                # la prise devant la borne dit si elle tire (> 100 W)
 min_a = 2                                # en dessous, la voiture consomme plus qu'elle ne reçoit
 # volts = 230 ; deadband_w = 175 ; step_a = 3 ; min_a vaut 1 par défaut
 ```
@@ -286,7 +287,10 @@ min_a = 2                                # en dessous, la voiture consomme plus 
   chaque démarrage la réveillerait) ; un ordre refusé (voiture endormie qu'on réveille) met
   la charge en pause 2 min, puis 4, 8… jusqu'à 4 h. Un câble déclaré mais encore inconnu
   (voiture endormie depuis le démarrage de Moli) : aucun ordre (`etat_inconnu`). Sans
-  pince : rien ne bouge (`compteur_absent`). Raison supplémentaire : `debranchee`.
+  pince : rien ne bouge (`compteur_absent`). Raison supplémentaire : `debranchee`. Avec
+  `drawn`, c'est la prise qui dit si la charge tire (plus de 100 W), pas la voiture, dont
+  l'état de charge arrive en retard ou se dit « en charge » sans rien tirer ; prise muette,
+  la voiture en décide.
 
   Une charge modulée a quatre points de plus : `target_grid_w` ✎ et `max_a` ✎ (la cible et
   l'intensité maximale, réglées par la famille, gardées entre deux démarrages, jamais

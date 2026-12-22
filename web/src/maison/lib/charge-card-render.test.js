@@ -68,3 +68,22 @@ test('an unplugged car says so and nothing is aimed at', () => {
   assert.match(words, /Débranchée : rien à faire/);
   assert.doesNotMatch(words, /Moli vise/);
 });
+
+test('the smart-charging service plans the next departure from the card', () => {
+  const plan = {
+    id: 'synthetic:plan', instance: 'synthetic', native_name: 'Synthetic plan', label: {}, online: true,
+    points: ['departure', 'target_level', 'direct'].map((key) => ({ key, kind: { type: 'text' }, access: { read: true, write: true } })),
+    state: st({ departure: '2026-12-23 07:00', target_level: 80, direct: false }),
+  };
+  home.hub.devices = { [car.id]: car, [load.id]: load, [plan.id]: plan };
+  const html = render(Card, { props: { load, gridW: 0 } }).body;
+  const words = text(html);
+  assert.match(words, /Recharge intelligente/);
+  assert.match(words, /Prochain départ/);
+  assert.match(html, /type="datetime-local"[^>]*value="2026-12-23T07:00"/);
+  assert.match(words, /80 %|80%/);
+  assert.match(words, /Charger tout de suite/);
+  assert.match(html, /aria-pressed="false"/);
+  home.hub.devices = { [car.id]: car, [load.id]: load };
+  assert.doesNotMatch(text(render(Card, { props: { load, gridW: 0 } }).body), /Recharge intelligente/);
+});

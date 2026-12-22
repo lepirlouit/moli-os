@@ -2,7 +2,7 @@
   import { hub, nameOf } from '../../lib/home.svelte.js';
   import { command } from '../../../lib/hub.svelte.js';
   import { t } from '../../../lib/i18n.svelte.js';
-  import { chargeView, gauge, nudge } from '../../lib/charge-view.js';
+  import { chargeView, gauge, nudge, smartView, departureBounds, departureValue } from '../../lib/charge-view.js';
   import Icon from '../Icon.svelte';
   import { ico } from './solar-icons.js';
   import { kw } from './format.js';
@@ -36,6 +36,22 @@
   );
   const why = $derived(v.reason ? t(`energie.recharge.raison.${v.reason}`) : '');
   const watts = (w) => t('energie.recharge.watts', { n: Math.round(w) });
+
+  // The smart-charging service (ENGIE) that plans the charge: its next
+  // departure, its battery target and « charge now ».
+  const plan = $derived(smartView(hub.devices));
+  const LEVEL = { min: 0, max: 100, step: 5 };
+  const planned = (key, fallback) => (plan ? hub.pending?.[`${plan.id}/${key}`] ?? fallback : fallback);
+  const lv = $derived(planned('target_level', plan?.target ?? null));
+  const direct = $derived(planned('direct', plan?.direct ?? null));
+  let draft = $state('');
+  const shown = $derived(draft || plan?.input || '');
+  const bounds = $derived(departureBounds());
+  function leave() {
+    const value = departureValue(draft);
+    if (plan && value && draft !== plan.input) command(`${plan.id}/departure`, value);
+    draft = '';
+  }
 </script>
 
 <article class="charge" aria-label={t('energie.recharge.titre', { name: nameOf(v.carId || load.id) })}>
@@ -114,6 +130,41 @@
       <small class="muted">{t('energie.recharge.cible_aide')}</small>
     </div>
   </div>
+
+  {#if plan}
+    <section class="plan" aria-label={t('energie.recharge.plan.titre')}>
+      <h4>{t('energie.recharge.plan.titre')}</h4>
+      <div class="settings">
+        <label class="setting">
+          <span>{t('energie.recharge.plan.depart')}</span>
+          <span class="when">
+            <input type="datetime-local" value={shown} min={bounds.min} max={bounds.max} disabled={!plan.online}
+              oninput={(e) => (draft = e.currentTarget.value)} />
+            <button type="button" class="save" disabled={!draft || draft === plan.input} onclick={leave}>
+              {t('energie.recharge.plan.enregistrer')}
+            </button>
+          </span>
+          <small class="muted">{t('energie.recharge.plan.depart_aide')}</small>
+        </label>
+        <div class="setting">
+          <span>{t('energie.recharge.plan.objectif')}</span>
+          <div class="stepper">
+            <button type="button" aria-label={t('energie.recharge.moins')} disabled={lv == null || lv <= LEVEL.min}
+              onclick={() => command(`${plan.id}/target_level`, nudge(lv, -1, LEVEL))}>−</button>
+            <b>{lv == null ? '–' : t('energie.pct', { n: Math.round(lv) })}</b>
+            <button type="button" aria-label={t('energie.recharge.plus')} disabled={lv == null || lv >= LEVEL.max}
+              onclick={() => command(`${plan.id}/target_level`, nudge(lv, 1, LEVEL))}>+</button>
+          </div>
+          <small class="muted">{t('energie.recharge.plan.objectif_aide')}</small>
+        </div>
+      </div>
+      <button type="button" class="direct" class:on={direct === true} aria-pressed={direct === true}
+        onclick={() => command(`${plan.id}/direct`, direct !== true)}>
+        <b>{t('energie.recharge.plan.maintenant')}</b>
+        <small>{t(direct ? 'energie.recharge.plan.maintenant_on' : 'energie.recharge.plan.maintenant_off')}</small>
+      </button>
+    </section>
+  {/if}
 
   {#if !v.writable}
     <p class="muted small">{t('energie.recharge.sans_commande')}</p>
@@ -319,6 +370,72 @@
   .stepper button:disabled {
     opacity: 0.4;
     cursor: default;
+  }
+
+  .plan {
+    display: grid;
+    gap: 10px;
+    padding-top: 12px;
+    border-top: 1px dashed color-mix(in srgb, var(--ink) 12%, transparent);
+  }
+
+  h4 {
+    margin: 0;
+    font-size: 14px;
+  }
+
+  .when {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .when input {
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--surface-2, var(--surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
+    color: var(--ink);
+    font: inherit;
+  }
+
+  .save,
+  .direct {
+    padding: 7px 14px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface-2, var(--surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 650;
+    cursor: pointer;
+  }
+
+  .save:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .direct {
+    display: grid;
+    gap: 2px;
+    justify-self: start;
+    border-radius: 12px;
+    text-align: left;
+    color: var(--ink-2);
+  }
+
+  .direct.on {
+    background: color-mix(in srgb, var(--pv, var(--sun)) 22%, var(--surface));
+    color: var(--ink);
+  }
+
+  .direct small {
+    font-size: 12px;
+    font-weight: 500;
   }
 
   @media (max-width: 480px) {

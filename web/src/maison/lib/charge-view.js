@@ -52,3 +52,42 @@ export function nudge(value, delta, { min, max, step }) {
   const next = Math.round(((value ?? 0) + delta * step) / step) * step;
   return Math.min(max, Math.max(min, next));
 }
+
+const writes = (device, key) =>
+  Boolean((device?.points ?? []).find((p) => p.key === key)?.access?.write);
+
+/** The smart-charging service that plans the car's charge (ENGIE smart
+ *  charging): the one device whose next departure, battery target and
+ *  « charge now » are written. Two or none: nothing (which car would it be?). */
+export function smartView(devices) {
+  const found = Object.values(devices ?? {}).filter(
+    (d) => writes(d, 'departure') && writes(d, 'target_level') && writes(d, 'direct'),
+  );
+  if (found.length !== 1) return null;
+  const d = found[0];
+  const s = d.state ?? {};
+  const departure = typeof s.departure?.value === 'string' ? s.departure.value : '';
+  return {
+    id: d.id,
+    online: d.online !== false,
+    departure,
+    // `2026-12-27 07:00` (the house's time) as a date-time field takes it.
+    input: /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(departure) ? departure.replace(' ', 'T') : '',
+    target: num(s.target_level?.value),
+    direct: bool(s.direct?.value),
+    status: typeof s.charge_status?.value === 'string' ? s.charge_status.value : '',
+  };
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+const local = (d) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+/** The bounds of a departure field: from now to 7 days ahead (ENGIE takes
+ *  no later one), in the field's own `YYYY-MM-DDTHH:MM`. */
+export function departureBounds(now = new Date()) {
+  return { min: local(now), max: local(new Date(now.getTime() + 7 * 24 * 3600 * 1000 - 60_000)) };
+}
+
+/** A date-time field's value as the departure point takes it. */
+export const departureValue = (input) => (input ? input.replace('T', ' ') : '');

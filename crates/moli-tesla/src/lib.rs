@@ -116,6 +116,8 @@ const MIN_PERIOD_S: u64 = 10;
 const WAKE_LOOK_S: u64 = 20;
 /// …for this long, or until it is seen online.
 const WAKE_WATCH: Duration = Duration::from_secs(3 * 60);
+/// A car that carried out an order is read as if it charged this long.
+const ORDER_WATCH: Duration = Duration::from_secs(30 * 60);
 /// While Tesla has the account disabled by its billing limit, retry this
 /// often: the state only ends when the limit is raised or the billing cycle
 /// turns, so hammering it would only burn calls against a closed door.
@@ -434,6 +436,10 @@ struct Car {
     /// When Moli last asked Tesla to wake it up: while it has not come
     /// online, it is looked at every [`WAKE_LOOK_S`] for [`WAKE_WATCH`].
     woken_at: Option<Instant>,
+    /// When the car last carried out an order: its own word is read every
+    /// [`WAKE_LOOK_S`] for [`WAKE_WATCH`] (an app that undoes the order shows
+    /// at once, not at the next five-minute poll).
+    ordered_at: Option<Instant>,
 }
 
 impl Car {
@@ -443,11 +449,18 @@ impl Car {
     /// older than `PARKED_REFRESH`, so its values do not stay frozen for a
     /// whole session.
     #[must_use]
+    /// Ordered less than [`ORDER_WATCH`] ago: read as if it charged.
+    fn watched(&self, now: Instant) -> bool {
+        self.ordered_at
+            .is_some_and(|at| now.duration_since(at) < ORDER_WATCH)
+    }
+
     fn needs_vehicle_data(&self, now: Instant) -> bool {
         if !self.awake {
             return false;
         }
-        if !self.read || self.charging {
+        // Just ordered: an app or the car's schedule may undo the order.
+        if !self.read || self.charging || self.watched(now) {
             return true;
         }
         matches!(self.read_at, Some(at) if now.duration_since(at) >= PARKED_REFRESH)
@@ -573,6 +586,7 @@ async fn discover(
                 read_at: carried.and_then(|p| p.read_at),
                 config_asked: carried.is_some_and(|p| p.config_asked),
                 woken_at,
+                ordered_at: carried.and_then(|p| p.ordered_at),
             },
         );
     }
@@ -850,12 +864,16 @@ async fn poll_with_patience(
 /// parked, and a parked car costs the cheap `/vehicles` state probe, not the
 /// full `vehicle_data` pull.
 fn period_of(cars: &HashMap<DeviceId, Car>, config: &Config) -> Duration {
+    let recent = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < WAKE_WATCH);
     let waking = cars
         .values()
-        .any(|c| !c.awake && c.woken_at.is_some_and(|at| at.elapsed() < WAKE_WATCH));
+        .any(|c| (!c.awake && recent(c.woken_at)) || (c.awake && recent(c.ordered_at)));
     let value = if waking {
         WAKE_LOOK_S
-    } else if cars.values().any(|c| c.charging) {
+    } else if cars
+        .values()
+        .any(|c| c.charging || (c.awake && c.watched(Instant::now())))
+    {
         config.poll_charging_s
     } else if cars.values().any(|c| c.awake) {
         config.poll_idle_s
@@ -1203,9 +1221,9 @@ async fn car_order(
             if let command::Order::ChargingAmps(amps) = order {
                 ctx.set_state(&id, "charge_amps", Value::Float(f64::from(amps)));
             }
-            // The car is read again at the next poll: its own word confirms
-            // the order.
+            // The car is read again soon: its own word confirms the order.
             car.read = false;
+            car.ordered_at = Some(Instant::now());
             command.reply(Ok(()));
             None
         }
@@ -1731,6 +1749,7 @@ mod tests {
                 read_at: Some(Instant::now()),
                 config_asked: false,
                 woken_at: None,
+                ordered_at: None,
             },
         )]);
         assert_eq!(
@@ -1750,6 +1769,7 @@ mod tests {
                 read_at: Some(Instant::now()),
                 config_asked: false,
                 woken_at: None,
+                ordered_at: None,
             },
         )]);
         assert_eq!(period_of(&charging, &config), Duration::from_secs(60));
@@ -1778,6 +1798,7 @@ mod tests {
             read_at: None,
             config_asked: false,
             woken_at,
+            ordered_at: None,
         };
         let id = DeviceId::from("tesla:1");
         let waking = HashMap::from([(id.clone(), car(Some(Instant::now())))]);
@@ -1786,8 +1807,26 @@ mod tests {
             Duration::from_secs(WAKE_LOOK_S)
         );
         let long_ago = Instant::now().checked_sub(WAKE_WATCH * 2);
-        let asleep = HashMap::from([(id, car(long_ago))]);
+        let asleep = HashMap::from([(id.clone(), car(long_ago))]);
         assert_eq!(period_of(&asleep, &config), Duration::from_secs(3600));
+        // An awake car that just carried out an order: looked at closely,
+        // then read as if it charged, then left alone.
+        let ordered = |ago: Duration| Car {
+            awake: true,
+            read: true,
+            read_at: Some(Instant::now()),
+            ordered_at: Instant::now().checked_sub(ago),
+            ..car(None)
+        };
+        let just = HashMap::from([(id.clone(), ordered(Duration::ZERO))]);
+        assert_eq!(period_of(&just, &config), Duration::from_secs(WAKE_LOOK_S));
+        assert!(just[&id].needs_vehicle_data(Instant::now()));
+        let later = HashMap::from([(id.clone(), ordered(WAKE_WATCH * 2))]);
+        assert_eq!(period_of(&later, &config), Duration::from_secs(60));
+        assert!(later[&id].needs_vehicle_data(Instant::now()));
+        let done = HashMap::from([(id.clone(), ordered(ORDER_WATCH * 2))]);
+        assert_eq!(period_of(&done, &config), Duration::from_secs(180));
+        assert!(!done[&id].needs_vehicle_data(Instant::now()));
     }
 
     #[test]
@@ -1804,6 +1843,7 @@ mod tests {
             read_at: Some(now),
             config_asked: false,
             woken_at: None,
+            ordered_at: None,
         };
         // Asleep: never read, even with a stale timestamp.
         car.awake = false;
@@ -1852,6 +1892,7 @@ mod tests {
                 read_at: None,
                 config_asked: false,
                 woken_at: None,
+                ordered_at: None,
             },
         )]);
         assert_eq!(

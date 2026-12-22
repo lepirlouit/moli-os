@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chargeView, isModulated, gauge, nudge } from './charge-view.js';
+import { chargeView, isModulated, gauge, nudge, smartView, departureBounds, departureValue } from './charge-view.js';
 
 const load = {
   id: 'charges:voiture',
@@ -64,4 +64,40 @@ test('the gauge and the steppers stay within their bounds', () => {
   assert.equal(nudge(9, 1, { min: 1, max: 9, step: 1 }), 9);
   assert.equal(nudge(-75, 1, { min: -2000, max: 2000, step: 25 }), -50);
   assert.equal(nudge(null, -1, { min: -2000, max: 2000, step: 25 }), -25);
+});
+
+const smart = (id) => ({
+  id,
+  online: true,
+  state: {
+    departure: { value: '2026-12-23 07:00' },
+    target_level: { value: 80 },
+    direct: { value: false },
+    charge_status: { value: 'plugged_in_charging' },
+  },
+  points: ['departure', 'target_level', 'direct'].map((key) => ({ key, access: { read: true, write: true } })),
+});
+
+test('the smart-charging service shows its departure, target and charge-now', () => {
+  const s = smartView({ 'tesla:1': car, 'svc:v1': smart('svc:v1') });
+  assert.equal(s.id, 'svc:v1');
+  assert.equal(s.departure, '2026-12-23 07:00');
+  assert.equal(s.input, '2026-12-23T07:00');
+  assert.equal(s.target, 80);
+  assert.equal(s.direct, false);
+  // None, or two (which car would it plan?): nothing shown.
+  assert.equal(smartView({ 'tesla:1': car }), null);
+  assert.equal(smartView({ a: smart('a'), b: smart('b') }), null);
+  // Read-only: not one to plan with.
+  const ro = smart('svc:v1');
+  ro.points = ro.points.map((p) => ({ ...p, access: { read: true, write: false } }));
+  assert.equal(smartView({ x: ro }), null);
+});
+
+test('a departure is asked between now and seven days ahead', () => {
+  const b = departureBounds(new Date(2026, 11, 22, 18, 30));
+  assert.equal(b.min, '2026-12-22T18:30');
+  assert.equal(b.max, '2026-12-29T18:29');
+  assert.equal(departureValue('2026-12-27T07:00'), '2026-12-27 07:00');
+  assert.equal(departureValue(''), '');
 });

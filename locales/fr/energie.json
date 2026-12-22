@@ -495,5 +495,14 @@
   "energie.recharge.raison.duree_minimale": "Attend sa durée minimale",
   "energie.recharge.raison.debranchee": "Débranchée : rien à faire",
   "energie.recharge.raison.etat_inconnu": "Endormie : Moli attend de ses nouvelles",
-  "energie.recharge.reveiller": "Réveiller"
+  "energie.recharge.reveiller": "Réveiller",
+  "energie.recharge.plan.titre": "Recharge intelligente",
+  "energie.recharge.plan.depart": "Prochain départ",
+  "energie.recharge.plan.depart_aide": "La voiture doit être prête à cette heure-là ; au plus 7 jours plus tard.",
+  "energie.recharge.plan.enregistrer": "Enregistrer",
+  "energie.recharge.plan.objectif": "Objectif de batterie",
+  "energie.recharge.plan.objectif_aide": "Ce que la recharge intelligente vise pour le départ.",
+  "energie.recharge.plan.maintenant": "Charger tout de suite",
+  "energie.recharge.plan.maintenant_on": "activé : la recharge intelligente charge sans attendre",
+  "energie.recharge.plan.maintenant_off": "désactivé : elle choisit les heures les moins chères"
 }

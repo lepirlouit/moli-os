@@ -495,5 +495,14 @@
   "energie.recharge.raison.duree_minimale": "Waiting for its minimum time",
   "energie.recharge.raison.debranchee": "Unplugged: nothing to do",
   "energie.recharge.raison.etat_inconnu": "Asleep: Moli waits to hear from it",
-  "energie.recharge.reveiller": "Wake up"
+  "energie.recharge.reveiller": "Wake up",
+  "energie.recharge.plan.titre": "Smart charging",
+  "energie.recharge.plan.depart": "Next departure",
+  "energie.recharge.plan.depart_aide": "The car must be ready by then; at most 7 days ahead.",
+  "energie.recharge.plan.enregistrer": "Save",
+  "energie.recharge.plan.objectif": "Battery target",
+  "energie.recharge.plan.objectif_aide": "What smart charging aims for at departure.",
+  "energie.recharge.plan.maintenant": "Charge right away",
+  "energie.recharge.plan.maintenant_on": "on: smart charging charges without waiting",
+  "energie.recharge.plan.maintenant_off": "off: it picks the cheapest hours"
 }

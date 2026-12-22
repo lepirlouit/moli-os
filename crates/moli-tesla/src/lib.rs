@@ -1,7 +1,10 @@
 //! The family's Tesla, through Tesla's official owner API: battery, range,
-//! charging, doors and sentry mode. Read-only for now: recent Teslas refuse
-//! every unsigned command (Vehicle Command Protocol), and the signed ones
-//! will come in a later version.
+//! charging, doors and sentry mode, and two charging orders — start or stop
+//! the charge, set its current. Recent Teslas refuse every unsigned command:
+//! the orders are signed (Vehicle Command Protocol, see [`command`]) with
+//! the house's command key, kept in the vault (`command_key`, a PEM P-256
+//! private key) — the virtual key the owner paired with the car. Without
+//! it, the car is read and every order is refused.
 //!
 //! The account is connected once, from the dashboard, the way Alexa is: the
 //! driver displays the sign-in address (Tesla's own OAuth, PKCE), the person
@@ -20,6 +23,7 @@
 //! the driver's `redirect_uri`.
 
 mod api;
+mod command;
 mod model;
 
 use std::collections::HashMap;
@@ -45,6 +49,8 @@ const STATE: &str = "state";
 /// `car_type` out, and the badge must survive renewals and restarts, not
 /// just the session that learned it.
 const CAR_TYPES: &str = "car_types";
+/// The house's command key (PEM): the virtual key paired with the cars.
+const COMMAND_KEY: &str = "command_key";
 /// The access token is about to end: renew it, restart the session.
 const RENEW: &str = "the Tesla session is renewed";
 /// The owner signed the account out from the dashboard: a normal, expected
@@ -389,6 +395,8 @@ struct Car {
     id: String,
     /// What the owner named the car.
     name: String,
+    /// The VIN, when the account's list gives it: signed orders need it.
+    vin: Option<String>,
     /// The badge learned so far (`Model Y`, …): the device's model, carried
     /// across discovers and renewals that answer nothing.
     badge: Option<String>,
@@ -526,6 +534,7 @@ async fn discover(
             Car {
                 id: v.id.to_string(),
                 name: v.name,
+                vin: v.vin,
                 badge: badge.or_else(|| carried.and_then(|p| p.badge.clone())),
                 awake: v.awake,
                 charging: carried.is_some_and(|p| p.charging),
@@ -597,6 +606,9 @@ async fn refresh_cars(
         }
         if let Some(v) = r.charge_power_w {
             ctx.set_state(id, "charge_power", Value::Float(v));
+        }
+        if let Some(v) = r.charge_amps {
+            ctx.set_state(id, "charge_amps", Value::Float(v));
         }
         if let Some(v) = r.plugged {
             ctx.set_state(id, "plugged_in", Value::Bool(v));
@@ -1075,6 +1087,9 @@ async fn connected(
     let mut devices = tokio::time::interval(DEVICES);
     devices.set_missed_tick_behavior(MissedTickBehavior::Delay);
     devices.reset();
+    // One signed session per car (VIN), reused while it is fresh: a
+    // handshake costs a call and a second, the hub waits five.
+    let mut sessions: HashMap<String, command::Session> = HashMap::new();
     loop {
         let period = period_of(&cars, config);
         // Recomputed on every iteration: the deadline follows the session's
@@ -1103,11 +1118,9 @@ async fn connected(
                         }
                     }
                 }
-                // The car is read, not ordered from: no point of it is
-                // writable, and a recent Tesla refuses every unsigned command.
-                // A stray write is refused plainly (signed commands come in a
-                // later version).
-                command.reply(Err(moli_i18n::tr!("pilotes.tesla.lecture_seule")));
+                if let Some(signal) = car_order(config, ctx, &token, &mut cars, &mut sessions, command).await {
+                    return Err(anyhow::Error::new(signal));
+                }
             }
             () = tokio::time::sleep(period) => {
                 poll_with_patience(config, ctx, account, &token, &mut cars).await?;
@@ -1121,6 +1134,247 @@ async fn connected(
             }
         }
     }
+}
+
+/// A write to a car's point: a signed order when it is one of the two
+/// charging orders, a plain refusal otherwise. `Some` asks the run loop to
+/// renew the session (the token expired under the order).
+async fn car_order(
+    config: &Config,
+    ctx: &DriverCtx,
+    token: &Token,
+    cars: &mut HashMap<DeviceId, Car>,
+    sessions: &mut HashMap<String, command::Session>,
+    command: moli_runtime::CommandRequest,
+) -> Option<Signal> {
+    let order = cars
+        .contains_key(&command.device.id)
+        .then(|| order_of(&command.key, &command.value))
+        .flatten();
+    let Some(order) = order else {
+        // Only the charging orders are writable.
+        command.reply_refused(moli_i18n::tr!("pilotes.tesla.lecture_seule"));
+        return None;
+    };
+    let id = command.device.id.clone();
+    let car = cars.get_mut(&id)?;
+    match order_car(config, ctx, token, car, sessions, order, command.deadline).await {
+        Ok(()) => {
+            if let command::Order::ChargingAmps(amps) = order {
+                ctx.set_state(&id, "charge_amps", Value::Float(f64::from(amps)));
+            }
+            // The car is read again at the next poll: its own word confirms
+            // the order.
+            car.read = false;
+            command.reply(Ok(()));
+            None
+        }
+        Err(Ordered::Retry(why)) => {
+            command.reply(Err(why));
+            None
+        }
+        Err(Ordered::Refused(why)) => {
+            command.reply_refused(why);
+            None
+        }
+        Err(Ordered::Unknown) => {
+            command.reply_outcome_unknown();
+            None
+        }
+        Err(Ordered::Session(e)) => {
+            command.reply(Err(moli_i18n::tr!(
+                "pilotes.tesla.ordre_echoue",
+                why = format!("{e:#}")
+            )));
+            matches!(
+                e.downcast_ref::<api::Condition>(),
+                Some(api::Condition::TokenExpired)
+            )
+            .then_some(Signal::Renew)
+        }
+    }
+}
+
+/// The order a write to a car's point is: `charging` starts or stops the
+/// charge, `charge_amps` sets its current (whole amperes).
+fn order_of(key: &str, value: &Value) -> Option<command::Order> {
+    match (key, value) {
+        ("charging", Value::Bool(true)) => Some(command::Order::ChargeStart),
+        ("charging", Value::Bool(false)) => Some(command::Order::ChargeStop),
+        ("charge_amps", v) => {
+            let amps = v.as_f64()?.round().clamp(0.0, model::MAX_AMPS);
+            // In range: 0–48, whole.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Some(command::Order::ChargingAmps(amps as u32))
+        }
+        _ => None,
+    }
+}
+
+/// Why an order did not go through, and what the hub may do about it.
+enum Ordered {
+    /// Worth trying again later (the car sleeps, the network failed before
+    /// the order left): the hub's follow-up may re-send it.
+    Retry(String),
+    /// Definite: no key, a key the car does not know, the car's own « no ».
+    Refused(String),
+    /// The order may have reached the car: never re-sent automatically.
+    Unknown,
+    /// The session itself failed (an expired token, a rate limit…).
+    Session(anyhow::Error),
+}
+
+/// Sends one signed `order` to `car`, before `deadline` (the hub stops
+/// waiting then: an order past it must never run). A sleeping car is asked
+/// to wake and the order is put off — except a stop, which a sleeping car
+/// already obeys.
+async fn order_car(
+    config: &Config,
+    ctx: &DriverCtx,
+    token: &Token,
+    car: &mut Car,
+    sessions: &mut HashMap<String, command::Session>,
+    order: command::Order,
+    deadline: Instant,
+) -> Result<(), Ordered> {
+    let Some(pem) = ctx.secret(COMMAND_KEY) else {
+        return Err(Ordered::Refused(moli_i18n::tr!("pilotes.tesla.sans_cle")));
+    };
+    let key = command::Key::from_pem(&pem)
+        .map_err(|_| Ordered::Refused(moli_i18n::tr!("pilotes.tesla.cle_illisible")))?;
+    let Some(vin) = car.vin.clone() else {
+        return Err(Ordered::Refused(moli_i18n::tr!("pilotes.tesla.sans_vin")));
+    };
+    let host = config.api_host.as_str();
+    if !car.awake {
+        if order == command::Order::ChargeStop {
+            return Ok(());
+        }
+        return match api::wake_up(host, token, &car.id).await {
+            Err(e) if session_level(&e) => Err(Ordered::Session(e)),
+            _ => Err(Ordered::Retry(moli_i18n::tr!("pilotes.tesla.endormie"))),
+        };
+    }
+    let until = tokio::time::Instant::from_std(deadline);
+    let mut session = if let Some(session) = sessions.remove(&vin).filter(command::Session::fresh) {
+        session
+    } else {
+        handshake(host, token, car, &key, &vin, until).await?
+    };
+    for attempt in 0..2 {
+        if Instant::now() >= deadline {
+            sessions.insert(vin, session);
+            return Err(Ordered::Retry(moli_i18n::tr!("pilotes.tesla.delai")));
+        }
+        let signed = session.sign(&key, order).map_err(failed_before)?;
+        let answer = match tokio::time::timeout_at(
+            until,
+            api::signed_command(host, token, &vin, &signed.message),
+        )
+        .await
+        {
+            // The order left and no answer came back in time.
+            Err(_) => {
+                sessions.insert(vin, session);
+                return Err(Ordered::Unknown);
+            }
+            Ok(Err(e)) if session_level(&e) => return Err(Ordered::Session(e)),
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    instance = %ctx.instance(),
+                    vehicle = %car.id,
+                    error = %format!("{e:#}"),
+                    "tesla signed order: no answer from the car"
+                );
+                return Err(Ordered::Unknown);
+            }
+            Ok(Ok(answer)) => answer,
+        };
+        match session.outcome(order, &signed, &answer) {
+            Ok(()) => {
+                tracing::info!(
+                    instance = %ctx.instance(),
+                    vehicle = %car.id,
+                    order = ?order,
+                    "tesla signed order carried out"
+                );
+                sessions.insert(vin, session);
+                return Ok(());
+            }
+            Err(e)
+                if attempt == 0
+                    && e.downcast_ref::<command::Fault>()
+                        .is_some_and(|f| f.resync()) =>
+            {
+                // The session took the car's fresh session info: once more.
+            }
+            Err(e) => return Err(refused_or_retry(&e)),
+        }
+    }
+    Err(Ordered::Retry(moli_i18n::tr!("pilotes.tesla.delai")))
+}
+
+/// A fresh signed session with `car`: the handshake, before `until`.
+async fn handshake(
+    host: &str,
+    token: &Token,
+    car: &mut Car,
+    key: &command::Key,
+    vin: &str,
+    until: tokio::time::Instant,
+) -> Result<command::Session, Ordered> {
+    let handshake = command::Handshake::new(key).map_err(failed_before)?;
+    let answer = tokio::time::timeout_at(
+        until,
+        api::signed_command(host, token, vin, &handshake.message),
+    )
+    .await
+    .map_err(|_| Ordered::Retry(moli_i18n::tr!("pilotes.tesla.delai")))?
+    .map_err(|e| {
+        if matches!(
+            e.downcast_ref::<api::Condition>(),
+            Some(api::Condition::VehicleAway)
+        ) {
+            car.awake = false;
+        }
+        failed_before(e)
+    })?;
+    handshake
+        .session(key, vin, &answer)
+        .map_err(|e| refused_or_retry(&e))
+}
+
+/// A failure before the order left: worth a retry, unless the session
+/// itself failed.
+fn failed_before(e: anyhow::Error) -> Ordered {
+    if session_level(&e) {
+        Ordered::Session(e)
+    } else {
+        Ordered::Retry(moli_i18n::tr!(
+            "pilotes.tesla.ordre_echoue",
+            why = format!("{e:#}")
+        ))
+    }
+}
+
+/// What the car's « no » means: a key it does not know or an order it
+/// refuses is definite; any other fault is worth a later try.
+fn refused_or_retry(e: &anyhow::Error) -> Ordered {
+    if let Some(refused) = e.downcast_ref::<command::Refused>() {
+        return Ordered::Refused(moli_i18n::tr!(
+            "pilotes.tesla.refus_voiture",
+            why = refused.reason
+        ));
+    }
+    if e.downcast_ref::<command::Fault>()
+        .is_some_and(|f| f.unknown_key())
+    {
+        return Ordered::Refused(moli_i18n::tr!("pilotes.tesla.cle_inconnue"));
+    }
+    Ordered::Retry(moli_i18n::tr!(
+        "pilotes.tesla.ordre_echoue",
+        why = format!("{e:#}")
+    ))
 }
 
 /// What a failed `connected` means for the run loop: the signals and the
@@ -1368,6 +1622,7 @@ mod tests {
             Car {
                 id: "1".into(),
                 name: "Tesla".into(),
+                vin: None,
                 badge: None,
                 awake: true,
                 charging: false,
@@ -1385,6 +1640,7 @@ mod tests {
             Car {
                 id: "1".into(),
                 name: "Tesla".into(),
+                vin: None,
                 badge: None,
                 awake: true,
                 charging: true,
@@ -1402,6 +1658,7 @@ mod tests {
         let mut car = Car {
             id: "1".into(),
             name: "Tesla".into(),
+            vin: None,
             badge: None,
             awake: true,
             charging: false,
@@ -1447,6 +1704,7 @@ mod tests {
             Car {
                 id: "1".into(),
                 name: "Tesla".into(),
+                vin: None,
                 badge: None,
                 awake: true,
                 charging: true,

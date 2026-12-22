@@ -77,10 +77,10 @@ impl std::fmt::Display for Condition {
 impl std::error::Error for Condition {}
 
 /// The application's scopes: the set registered on developer.tesla.com,
-/// asked for at the sign-in page and on the partner token alike. Only what
-/// the driver reads is asked for: no `vehicle_cmds` while the car is read,
-/// not ordered from.
-pub const SCOPE: &str = "openid offline_access user_data vehicle_device_data";
+/// asked for at the sign-in page and on the partner token alike. What the
+/// driver reads, and the charging orders (signed): never `vehicle_cmds`,
+/// which would open the doors to the same token.
+pub const SCOPE: &str = "openid offline_access user_data vehicle_device_data vehicle_charging_cmds";
 
 const USER_AGENT: &str = "Moli OS";
 /// The token endpoint is the only call that may take its time.
@@ -405,12 +405,29 @@ async fn get(
     uri: &str,
     vehicle_away_on_408: bool,
 ) -> anyhow::Result<Json> {
-    let request = Request::builder()
-        .method(Method::GET)
+    call(host, token, Method::GET, uri, None, vehicle_away_on_408).await
+}
+
+/// A call of the vehicles' API, bearer-authenticated, with a JSON body when
+/// there is one; the answer's failures are classified as for [`get`].
+async fn call(
+    host: &str,
+    token: &Token,
+    method: Method,
+    uri: &str,
+    body: Option<String>,
+    vehicle_away_on_408: bool,
+) -> anyhow::Result<Json> {
+    let mut builder = Request::builder()
+        .method(method)
         .uri(uri)
         .header("authorization", format!("Bearer {}", token.access))
-        .header("user-agent", USER_AGENT)
-        .body(Full::new(Bytes::new()))
+        .header("user-agent", USER_AGENT);
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let request = builder
+        .body(Full::new(body.map_or_else(Bytes::new, Bytes::from)))
         .context("building the request")?;
     let (status, headers, bytes) =
         moli_net::web_with_headers(host, 443, true, request, READ, MAX_BODY)
@@ -491,6 +508,48 @@ pub async fn vehicle_config(host: &str, token: &Token, vehicle_id: &str) -> anyh
         true,
     )
     .await
+}
+
+/// `POST /api/1/vehicles/{id}/wake_up`: the car is asked to wake (it may
+/// take tens of seconds; the answer says where it stands now).
+pub async fn wake_up(host: &str, token: &Token, vehicle_id: &str) -> anyhow::Result<Json> {
+    call(
+        host,
+        token,
+        Method::POST,
+        &format!("/api/1/vehicles/{vehicle_id}/wake_up"),
+        Some("{}".to_owned()),
+        true,
+    )
+    .await
+}
+
+/// `POST /api/1/vehicles/{vin}/signed_command`: a `RoutableMessage` to the
+/// car, the car's own `RoutableMessage` back (both base64). A 408 means the
+/// car is asleep or unreachable ([`VEHICLE_AWAY`]).
+pub async fn signed_command(
+    host: &str,
+    token: &Token,
+    vin: &str,
+    message: &[u8],
+) -> anyhow::Result<Vec<u8>> {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let body = serde_json::json!({ "routable_message": b64.encode(message) }).to_string();
+    let answer = call(
+        host,
+        token,
+        Method::POST,
+        &format!("/api/1/vehicles/{vin}/signed_command"),
+        Some(body),
+        true,
+    )
+    .await?;
+    let Some(text) = answer.get("response").and_then(Json::as_str) else {
+        bail!("the signed command's answer carries no response");
+    };
+    b64.decode(text)
+        .context("the signed command's response is not base64")
 }
 
 #[cfg(test)]

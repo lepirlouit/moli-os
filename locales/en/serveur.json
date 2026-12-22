@@ -198,7 +198,6 @@
   "serveur.visibilite.enregistrement_impossible": "Unable to save visibility.",
   "serveur.briques.identifiant_invalide": "Invalid brick identifier.",
   "serveur.briques.enregistrement_impossible": "Unable to save the brick choice.",
-
   "serveur.calendrier.inconnu": "this online calendar is not declared in the configuration",
   "serveur.calendrier.adresse_invalide": "the address must start with https://, http:// or webcal://",
   "serveur.personnes.photo_absente": "No photo for this person",
@@ -217,5 +216,9 @@
   "serveur.accueil.sans_fichier": "This house has no home.json file.",
   "serveur.accueil.illisible": "home.json cannot be read: fix it first.",
   "serveur.accueil.carte_inconnue": "This card does not exist on the Accueil.",
-  "serveur.accueil.non_ecrit": "home.json could not be saved."
+  "serveur.accueil.non_ecrit": "home.json could not be saved.",
+  "serveur.energie.charge.cible": "Meter target",
+  "serveur.energie.charge.max": "Highest current",
+  "serveur.energie.charge.intensite": "Current wanted",
+  "serveur.energie.charge.pilote": "Driven device"
 }

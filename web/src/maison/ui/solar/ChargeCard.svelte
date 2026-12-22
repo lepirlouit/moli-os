@@ -41,7 +41,13 @@
 <article class="charge" aria-label={t('energie.recharge.titre', { name: nameOf(v.carId || load.id) })}>
   <header>
     <h3><Icon path={ico('car')} size={20} />{nameOf(v.carId || load.id)}</h3>
-    <span class="chip" class:good={v.charging} class:off={v.plugged === false}>{status}</span>
+    <div class="head-end">
+      {#if v.awake === false && v.carId}
+        <button type="button" class="wake" disabled={hub.pending?.[`${v.carId}/awake`] === true}
+          onclick={() => command(`${v.carId}/awake`, true)}>{t('energie.recharge.reveiller')}</button>
+      {/if}
+      <span class="chip" class:good={v.charging} class:off={v.plugged === false}>{status}</span>
+    </div>
   </header>
 
   <div class="now">
@@ -127,6 +133,30 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+  }
+
+  .head-end {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .wake {
+    padding: 5px 12px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--surface-2, var(--surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 650;
+    cursor: pointer;
+  }
+
+  .wake:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 
   h3 {

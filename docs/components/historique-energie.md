@@ -230,6 +230,8 @@ id = "chauffe_eau"                       # jamais renommé
 name = "Chauffe-eau"
 switch = "relais:aabbccddeeff_switch_0/on"
 grid = "pince:aabbccddeeff/power"        # puissance signée à l'arrivée (W)
+# grid_export = "…"                      # compteur qui sépare achat et injection (P1) :
+#                                        # grid = l'achat, grid_export = l'injection
 power_w = 2400                           # ce que la charge tire en chauffe
 offpeak = ["22:00-06:00"]                # sinon : la période du tarif (« HC… »)
 daily_minutes = 120                      # au moins, par cycle, complété en heures creuses

@@ -60,8 +60,13 @@ pub struct LoadConfig {
     /// The relay's on/off point (`relais:…_switch_0/on`).
     pub switch: String,
     /// The main feed's signed power (W): positive when the home buys,
-    /// negative when it sends out (a Shelly Pro 3EM's `power`).
+    /// negative when it sends out (a Shelly Pro 3EM's `power`). With
+    /// `grid_export`, what the home buys alone (a P1 meter's import).
     pub grid: String,
+    /// What the home sends out (W, positive), when the meter says it apart
+    /// (a P1 meter's export): the grid's power is then `grid - grid_export`.
+    #[serde(default)]
+    pub grid_export: Option<String>,
     /// What the load draws when it heats (W).
     pub power_w: f64,
     /// Off-peak stretches, local time (`"22:00-06:00"`). Without them, the
@@ -214,7 +219,10 @@ impl LoadConfig {
                 self.id
             ));
         }
-        for point in [&self.switch, &self.grid] {
+        for point in [&self.switch, &self.grid]
+            .into_iter()
+            .chain(&self.grid_export)
+        {
             if !is_point(point) {
                 return Err(format!("load {:?}: {point:?} is not a point id", self.id));
             }
@@ -536,6 +544,16 @@ impl Loads {
         state.value.as_f64()
     }
 
+    /// The grid's signed power (W): one point, or import minus export.
+    /// Either one unknown makes it unknown (never half a reading).
+    fn grid(&self, load: &LoadConfig) -> Option<f64> {
+        let bought = self.number(&load.grid)?;
+        match &load.grid_export {
+            Some(export) => Some(bought - self.number(export)?),
+            None => Some(bought),
+        }
+    }
+
     fn switch(&self, point: &str) -> Option<bool> {
         match self
             .hub
@@ -683,7 +701,7 @@ impl Loads {
         memory.on_seen = on;
         let seen = Seen {
             now,
-            grid_w: self.number(&load.grid),
+            grid_w: self.grid(load),
             on,
             offpeak: self.offpeak(load, now),
         };
@@ -732,7 +750,7 @@ impl Loads {
         memory.on_seen = on;
         let seen = SeenCurrent {
             now,
-            grid_w: self.number(&load.grid),
+            grid_w: self.grid(load),
             on,
             amps: self.number(&current.point),
             plugged: current.plugged.as_deref().and_then(|p| self.switch(p)),
@@ -893,6 +911,10 @@ mod tests {
             Some("synthetic:meter/period".into()),
         );
         assert_eq!(loads.number("synthetic:meter/power"), None);
+        let mut split = heater();
+        split.grid = "synthetic:meter/power".into();
+        split.grid_export = Some("synthetic:meter/power".into());
+        assert_eq!(loads.grid(&split), None, "an offline half makes no reading");
         assert_eq!(loads.switch("synthetic:meter/on"), None);
         let mut config = heater();
         config.offpeak.clear();
@@ -921,6 +943,7 @@ mod tests {
             name: "Chauffe-eau".into(),
             switch: "relais:r_switch_0/on".into(),
             grid: "pince:p/power".into(),
+            grid_export: None,
             power_w: 2400.0,
             offpeak: vec!["22:00-06:00".into()],
             daily_minutes: 120,
@@ -947,6 +970,7 @@ mod tests {
             name: "Voiture".into(),
             switch: "tesla:1/charging".into(),
             grid: "pince:p/power".into(),
+            grid_export: None,
             power_w: 2070.0,
             offpeak: vec!["22:00-06:00".into()],
             daily_minutes: 0,
@@ -1215,7 +1239,8 @@ mod tests {
             id = "voiture"
             name = "Voiture"
             switch = "tesla:1/charging"
-            grid = "pince:p/power"
+            grid = "p1:m/momentary_active_import"
+            grid_export = "p1:m/momentary_active_export"
             power_w = 2070
             [current]
             point = "tesla:1/charge_amps"
@@ -1226,6 +1251,10 @@ mod tests {
         )
         .unwrap();
         parsed.check().unwrap();
+        assert_eq!(
+            parsed.grid_export.as_deref(),
+            Some("p1:m/momentary_active_export")
+        );
         let current = parsed.current.unwrap();
         assert!((current.volts - 230.0).abs() < f64::EPSILON);
         assert!((current.min_a - 1.0).abs() < f64::EPSILON);

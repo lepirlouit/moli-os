@@ -454,5 +454,6 @@
   "energie.prix.toml": "Dans moli.toml : {list}",
   "energie.prix.compteur": "{name} {price} {cur}/kWh",
   "energie.histo.note_compteurs": "Ce que relèvent les compteurs.",
-  "energie.solaire.reel.raison.debranchee": "débranchée : rien à piloter"
+  "energie.solaire.reel.raison.debranchee": "débranchée : rien à piloter",
+  "energie.solaire.reel.raison.etat_inconnu": "attend l'état de la voiture (endormie)"
 }

@@ -140,6 +140,9 @@ seule.
 
 ### Commandes signées
 
+- **Le réveil** : écrire `true` sur `awake` réveille une voiture endormie (une requête
+  simple, sans signature, comme l'appli Tesla) ; elle répond quelques secondes plus
+  tard et le relevé suivant la lit. `false` est refusé : la voiture s'endort seule.
 - **La clé** : une clé privée P-256 (PEM, `EC PRIVATE KEY` ou PKCS#8), dans le coffre
   sous `command_key` (`moli-os secrets set tesla command_key`, valeur par un tube).
   Sa clé publique doit être associée à la voiture comme clé virtuelle (lien

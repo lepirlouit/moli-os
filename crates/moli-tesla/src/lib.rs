@@ -1147,6 +1147,9 @@ async fn car_order(
     sessions: &mut HashMap<String, command::Session>,
     command: moli_runtime::CommandRequest,
 ) -> Option<Signal> {
+    if &*command.key == "awake" && cars.contains_key(&command.device.id) {
+        return wake_car(config, token, cars, command).await;
+    }
     let order = cars
         .contains_key(&command.device.id)
         .then(|| order_of(&command.key, &command.value))
@@ -1222,6 +1225,45 @@ enum Ordered {
     Unknown,
     /// The session itself failed (an expired token, a rate limit…).
     Session(anyhow::Error),
+}
+
+/// `awake` = `true`: asks Tesla to wake the car up (no signed order: a
+/// plain request, as Tesla's own app does). It answers at once; the car
+/// comes online some seconds later and the next poll reads it. `false` is
+/// refused: a car falls asleep on its own.
+async fn wake_car(
+    config: &Config,
+    token: &Token,
+    cars: &mut HashMap<DeviceId, Car>,
+    command: moli_runtime::CommandRequest,
+) -> Option<Signal> {
+    if command.value != Value::Bool(true) {
+        command.reply_refused(moli_i18n::tr!("pilotes.tesla.sommeil"));
+        return None;
+    }
+    let car = cars.get_mut(&command.device.id)?;
+    if car.awake {
+        command.reply(Ok(()));
+        return None;
+    }
+    match api::wake_up(config.api_host.as_str(), token, &car.id).await {
+        Ok(_) => {
+            car.read = false;
+            command.reply(Ok(()));
+            None
+        }
+        Err(e) => {
+            command.reply(Err(moli_i18n::tr!(
+                "pilotes.tesla.ordre_echoue",
+                why = format!("{e:#}")
+            )));
+            matches!(
+                e.downcast_ref::<api::Condition>(),
+                Some(api::Condition::TokenExpired)
+            )
+            .then_some(Signal::Renew)
+        }
+    }
 }
 
 /// Sends one signed `order` to `car`, before `deadline` (the hub stops

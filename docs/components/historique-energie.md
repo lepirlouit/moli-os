@@ -280,3 +280,10 @@ plugged = "tesla:123456789/plugged_in"   # débranchée : rien n'est commandé
   la charge en pause 2 min, puis 4, 8… jusqu'à 4 h. Un câble déclaré mais encore inconnu
   (voiture endormie depuis le démarrage de Moli) : aucun ordre (`etat_inconnu`). Sans
   pince : rien ne bouge (`compteur_absent`). Raison supplémentaire : `debranchee`.
+
+  Une charge modulée a quatre points de plus : `target_grid_w` ✎ et `max_a` ✎ (la cible et
+  l'intensité maximale, réglées par la famille, gardées entre deux démarrages, jamais
+  au-delà de la configuration), `amps` (l'intensité que Moli vise) et `drives` (l'appareil
+  piloté). La page Solaire en fait une carte « Recharge » : batterie et autonomie de la
+  voiture, intensité en cours, ce que fait Moli, les quatre modes (Soleil, Nuit, Maintenant,
+  Arrêt) et les deux réglages.

@@ -198,7 +198,6 @@
   "serveur.visibilite.enregistrement_impossible": "Impossible d’enregistrer la visibilité.",
   "serveur.briques.identifiant_invalide": "Identifiant de brique invalide.",
   "serveur.briques.enregistrement_impossible": "Impossible d’enregistrer le choix de la brique.",
-
   "serveur.calendrier.inconnu": "ce calendrier en ligne n'est pas déclaré dans la configuration",
   "serveur.calendrier.adresse_invalide": "l'adresse doit commencer par https://, http:// ou webcal://",
   "serveur.personnes.photo_absente": "Pas de photo pour cette personne",
@@ -217,5 +216,9 @@
   "serveur.accueil.sans_fichier": "Cette maison n'a pas de fichier home.json.",
   "serveur.accueil.illisible": "home.json ne se lit pas : corrigez-le d'abord.",
   "serveur.accueil.carte_inconnue": "Cette carte n'existe pas sur l'Accueil.",
-  "serveur.accueil.non_ecrit": "home.json n'a pas pu être enregistré."
+  "serveur.accueil.non_ecrit": "home.json n'a pas pu être enregistré.",
+  "serveur.energie.charge.cible": "Cible au compteur",
+  "serveur.energie.charge.max": "Intensité maximale",
+  "serveur.energie.charge.intensite": "Intensité voulue",
+  "serveur.energie.charge.pilote": "Appareil piloté"
 }

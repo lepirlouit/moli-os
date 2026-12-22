@@ -620,7 +620,7 @@ fn device(id: DeviceId, instance: &InstanceId, load: &LoadConfig) -> Device {
         read: true,
         write: false,
     };
-    Device {
+    let mut device = Device {
         id,
         instance: instance.clone(),
         native_name: load.name.as_str().into(),
@@ -664,6 +664,82 @@ fn device(id: DeviceId, instance: &InstanceId, load: &LoadConfig) -> Device {
                 semantic: Semantic::Other,
             },
         ],
+    };
+    if let Some(current) = &load.current {
+        device.points.extend(current_points(current));
+    }
+    device
+}
+
+/// A modulated load's own points: two settings the family tunes (the grid
+/// power aimed at, the highest current), the current Moli wants, and the
+/// device it drives (a dashboard shows the car next to it).
+fn current_points(current: &CurrentConfig) -> Vec<PointSpec> {
+    let read = Access {
+        read: true,
+        write: false,
+    };
+    let write = Access {
+        read: true,
+        write: true,
+    };
+    let numeric = |min: f64, max: f64, step: f64| Kind::Numeric {
+        min: Some(min),
+        max: Some(max),
+        step: Some(step),
+    };
+    vec![
+        PointSpec {
+            key: "target_grid_w".into(),
+            label: moli_i18n::tr!("serveur.energie.charge.cible").into(),
+            kind: numeric(-TARGET_LIMIT_W, TARGET_LIMIT_W, 25.0),
+            access: write,
+            unit: Some(Unit::Watt),
+            semantic: Semantic::Config,
+        },
+        PointSpec {
+            key: "max_a".into(),
+            label: moli_i18n::tr!("serveur.energie.charge.max").into(),
+            kind: numeric(current.min_a.max(1.0), current.max_a, 1.0),
+            access: write,
+            unit: Some(Unit::Ampere),
+            semantic: Semantic::Config,
+        },
+        PointSpec {
+            key: "amps".into(),
+            label: moli_i18n::tr!("serveur.energie.charge.intensite").into(),
+            kind: numeric(0.0, current.max_a, 1.0),
+            access: read,
+            unit: Some(Unit::Ampere),
+            semantic: Semantic::Other,
+        },
+        PointSpec {
+            key: "drives".into(),
+            label: moli_i18n::tr!("serveur.energie.charge.pilote").into(),
+            kind: Kind::Text,
+            access: read,
+            unit: None,
+            semantic: Semantic::Other,
+        },
+    ]
+}
+
+/// The grid target the family may choose, either way (W).
+const TARGET_LIMIT_W: f64 = 2000.0;
+
+impl CurrentConfig {
+    /// The settings as the family tuned them (`None`: as configured),
+    /// never beyond what the configuration allows.
+    #[must_use]
+    pub fn tuned(&self, target_grid_w: Option<f64>, max_a: Option<f64>) -> Self {
+        let mut tuned = self.clone();
+        if let Some(t) = target_grid_w.filter(|t| t.is_finite()) {
+            tuned.target_grid_w = t.clamp(-TARGET_LIMIT_W, TARGET_LIMIT_W);
+        }
+        if let Some(m) = max_a.filter(|m| m.is_finite()) {
+            tuned.max_a = m.round().clamp(self.min_a.max(1.0), self.max_a);
+        }
+        tuned
     }
 }
 
@@ -681,6 +757,16 @@ impl Driver for Loads {
                 if ctx.current(id, "mode").is_none() {
                     ctx.set_state(id, "mode", Value::Text("auto".into()));
                 }
+                if let Some(current) = &load.current {
+                    if ctx.current(id, "target_grid_w").is_none() {
+                        ctx.set_state(id, "target_grid_w", Value::Float(current.target_grid_w));
+                    }
+                    if ctx.current(id, "max_a").is_none() {
+                        ctx.set_state(id, "max_a", Value::Float(current.max_a));
+                    }
+                    let drives = current.point.split_once('/').map_or("", |(d, _)| d);
+                    ctx.set_state(id, "drives", Value::Text(drives.into()));
+                }
                 ctx.set_availability(id, true);
             }
             ctx.ready();
@@ -691,7 +777,8 @@ impl Driver for Loads {
                 tokio::select! {
                     command = ctx.next_command() => {
                         let Some(command) = command else { return Ok(()) };
-                        // Only `mode` is writable; the hub checked the value.
+                        // Only `mode` and the settings are writable; the hub
+                        // checked the value against the point's kind.
                         ctx.set_state(&command.device.id, &command.key, command.value.clone());
                         command.reply(Ok(()));
                     }
@@ -780,7 +867,15 @@ impl Loads {
             plugged: current.plugged.as_deref().and_then(|p| self.switch(p)),
             offpeak: self.offpeak(load, now),
         };
+        let setting = |key| ctx.current(id, key).and_then(|v| v.as_f64());
+        let current = &current.tuned(setting("target_grid_w"), setting("max_a"));
         let (wanted, reason) = decide_current(load, current, mode, memory, seen);
+        let amps = match wanted {
+            Some(a) => a,
+            None if seen.on == Some(true) => seen.amps.unwrap_or(0.0),
+            None => 0.0,
+        };
+        ctx.set_state(id, "amps", Value::Float(amps));
         ctx.set_state(id, "reason", Value::Text(reason.key().into()));
         #[allow(clippy::cast_precision_loss)]
         ctx.set_state(
@@ -1288,6 +1383,28 @@ mod tests {
             orders_for(8.0, at(3, -1000.0, true, 6.0), &memory),
             (Some(8.0), None)
         );
+    }
+
+    #[test]
+    fn the_family_settings_stay_within_the_configuration() {
+        let (_, current) = car();
+        let tuned = current.tuned(Some(-200.0), Some(6.4));
+        assert!((tuned.target_grid_w + 200.0).abs() < f64::EPSILON);
+        assert!((tuned.max_a - 6.0).abs() < f64::EPSILON);
+        let wild = current.tuned(Some(1e9), Some(40.0));
+        assert!((wild.target_grid_w - TARGET_LIMIT_W).abs() < f64::EPSILON);
+        assert!(
+            (wild.max_a - 9.0).abs() < f64::EPSILON,
+            "never above the line's limit"
+        );
+        let none = current.tuned(None, Some(f64::NAN));
+        assert!((none.max_a - 9.0).abs() < f64::EPSILON);
+        assert!((none.target_grid_w + 75.0).abs() < f64::EPSILON);
+        let keys: Vec<_> = current_points(&current)
+            .iter()
+            .map(|p| p.key.to_string())
+            .collect();
+        assert_eq!(keys, ["target_grid_w", "max_a", "amps", "drives"]);
     }
 
     #[test]

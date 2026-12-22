@@ -7,6 +7,8 @@
   import { ico } from './solar-icons.js';
   import { pct, kw, kwhs, eur } from './format.js';
   import SolarFlow from './SolarFlow.svelte';
+  import ChargeCard from './ChargeCard.svelte';
+  import { isModulated } from '../../lib/charge-view.js';
 
   /** The home's real panels (`solar` meters of `[energy]`): what they make
    *  right now, where it goes, what the day and the month gave, and the loads
@@ -84,6 +86,9 @@
   {/if}
 
   {#each loads as d (d.id)}
+    {#if isModulated(d)}
+      <ChargeCard load={d} {gridW} />
+    {:else}
     <div class="load">
       <div>
         <b>{nameOf(d.id)}</b>
@@ -101,6 +106,7 @@
         {/each}
       </div>
     </div>
+    {/if}
   {/each}
 </section>
 

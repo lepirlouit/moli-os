@@ -1479,5 +1479,6 @@
   "pilotes.tesla.delai": "the car did not answer in time: try again",
   "pilotes.tesla.ordre_echoue": "the order to the car did not go through: {why}",
   "pilotes.tesla.refus_voiture": "the car refused the order ({why})",
-  "pilotes.tesla.cle_inconnue": "the car does not know the house's command key: pair it (virtual key) from the Tesla app"
+  "pilotes.tesla.cle_inconnue": "the car does not know the house's command key: pair it (virtual key) from the Tesla app",
+  "pilotes.tesla.sommeil": "the car falls asleep on its own: only waking it up can be ordered"
 }

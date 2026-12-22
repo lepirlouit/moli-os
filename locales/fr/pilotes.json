@@ -1479,5 +1479,6 @@
   "pilotes.tesla.delai": "la voiture n'a pas répondu à temps : réessaie",
   "pilotes.tesla.ordre_echoue": "l'ordre à la voiture n'a pas abouti : {why}",
   "pilotes.tesla.refus_voiture": "la voiture a refusé l'ordre ({why})",
-  "pilotes.tesla.cle_inconnue": "la voiture ne connaît pas la clé de commande de la maison : associe-la (clé virtuelle) depuis l'application Tesla"
+  "pilotes.tesla.cle_inconnue": "la voiture ne connaît pas la clé de commande de la maison : associe-la (clé virtuelle) depuis l'application Tesla",
+  "pilotes.tesla.sommeil": "la voiture s'endort d'elle-même : seul le réveil se commande"
 }

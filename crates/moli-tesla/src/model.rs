@@ -301,7 +301,9 @@ fn percent_decode(text: &str) -> String {
 pub const MAX_AMPS: f64 = 48.0;
 
 /// The points a car offers, in this order: its readings, then its charging
-/// orders (they are read back too: the car reports what it was told).
+/// orders (they are read back too: the car reports what it was told). Two
+/// readings take orders: `charging` (start, stop) and `awake` (`true` wakes
+/// a sleeping car up; it falls asleep on its own).
 #[must_use]
 pub fn points() -> Vec<PointSpec> {
     let mut points = readings();
@@ -314,6 +316,12 @@ pub fn points() -> Vec<PointSpec> {
                 write: true,
             };
             p.semantic = Semantic::OnOff;
+        }
+        if &*p.key == "awake" {
+            p.access = Access {
+                read: true,
+                write: true,
+            };
         }
     }
     points.push(PointSpec {
@@ -797,7 +805,7 @@ mod tests {
             .filter(|p| p.access.write)
             .map(|p| p.key.as_ref())
             .collect();
-        assert_eq!(written, vec!["charging", "charge_amps"]);
+        assert_eq!(written, vec!["charging", "awake", "charge_amps"]);
         assert!(points.iter().all(|p| p.access.read));
         let amps = points.last().unwrap();
         assert!(matches!(amps.unit, Some(Unit::Ampere)));

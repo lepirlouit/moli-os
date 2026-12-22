@@ -263,13 +263,20 @@ point = "tesla:123456789/charge_amps"
 max_a = 9                                # la limite de la ligne ou de la borne
 target_grid_w = -75                      # viser un peu d'injection plutôt que d'achat
 plugged = "tesla:123456789/plugged_in"   # débranchée : rien n'est commandé
-# min_a = 1 ; volts = 230 ; deadband_w = 175 ; step_a = 3
+min_a = 2                                # en dessous, la voiture consomme plus qu'elle ne reçoit
+# volts = 230 ; deadband_w = 175 ; step_a = 3 ; min_a vaut 1 par défaut
 ```
 
   En `auto`, toutes les 15 s : si la maison achète plus que `deadband_w` au-delà de la
   cible, l'intensité baisse de ce qu'il faut (`écart / volts`, arrondi au-dessus, au plus
   `step_a`) ; si elle injecte plus que la marge, elle monte d'autant (arrondi au-dessous).
-  Sous `min_a`, la charge s'arrête (`achat_reseau`, jamais avant `min_on_minutes`). Arrêtée,
+  Sous `min_a`, la charge s'arrête (`achat_reseau`, jamais avant `min_on_minutes` quand
+  c'est Moli qui l'a démarrée). Une charge démarrée par quelqu'un d'autre (une appli, la
+  programmation de la voiture) qui ne devrait pas tourner est coupée tout de suite, et les
+  téléphones l'apprennent (au plus une fois par heure ; sans téléphone, le tableau de bord).
+  Un arrêt n'est pas redemandé avant une minute ; la voiture qui a pris un ordre est relue
+  toutes les 20 s pendant 3 min, puis comme si elle chargeait pendant 30 min : une appli qui
+  la relance se voit tout de suite. Arrêtée,
   elle redémarre sur un surplus qui dure 3 min et qui vaut au moins 90 % de `min_a`
   (jamais avant `min_off_minutes`). En heures creuses, le complément (`daily_minutes`) et le
   mode `heures_creuses` chargent à `max_a` ; `marche` charge à `max_a`, `arret` arrête.

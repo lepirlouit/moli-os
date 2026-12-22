@@ -186,6 +186,18 @@ pub struct Config {
     /// Every N seconds, when every car is asleep.
     #[serde(default = "default_poll_asleep")]
     pub poll_asleep_s: u64,
+    /// Only these vehicles (their ids, as in `tesla:<id>`): an account shared
+    /// with someone else's car keeps it out of the house altogether (never
+    /// read, never shown, never ordered). Empty: every car of the account.
+    #[serde(default)]
+    pub vehicles: Vec<String>,
+}
+
+impl Config {
+    /// Whether the house keeps this vehicle (`vehicles` empty: all of them).
+    fn keeps(&self, id: &str) -> bool {
+        self.vehicles.is_empty() || self.vehicles.iter().any(|v| v.trim() == id)
+    }
 }
 
 #[derive(Debug)]
@@ -203,6 +215,7 @@ impl Tesla {
             poll_charging_s,
             poll_idle_s,
             poll_asleep_s,
+            vehicles,
         } = config;
         let api_host = strip_scheme(&api_host);
         let auth_host = strip_scheme(&auth_host);
@@ -241,6 +254,7 @@ impl Tesla {
                 poll_charging_s,
                 poll_idle_s,
                 poll_asleep_s,
+                vehicles,
             },
         })
     }
@@ -510,6 +524,11 @@ async fn discover(
     let mut cars = HashMap::new();
     for v in vehicles {
         let id = ctx.device_id(&v.id.to_string());
+        if !config.keeps(&v.id.to_string()) {
+            // Someone else's car: gone from the house, even if it was there.
+            ctx.remove_device(&id);
+            continue;
+        }
         let badge = v.badge().map(str::to_owned).or_else(|| {
             kept.get(&v.id.to_string())
                 .and_then(|t| model::badge_of(t).map(str::to_owned))
@@ -1613,6 +1632,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_listed_vehicles_are_kept() {
+        let mut config: Config = serde_json::from_value(
+            serde_json::json!({"redirect_uri": "https://example.com/moli-tesla"}),
+        )
+        .unwrap();
+        assert!(
+            config.keeps("1") && config.keeps("2"),
+            "none listed: all of them"
+        );
+        config.vehicles = vec![" 1 ".into()];
+        assert!(config.keeps("1"));
+        assert!(!config.keeps("2"));
+    }
+
+    #[test]
     fn a_scheme_is_stripped_from_the_hosts() {
         let config = Config {
             api_host: "https://fleet-api.prd.eu.vn.cloud.tesla.com/".into(),
@@ -1622,6 +1656,7 @@ mod tests {
             poll_charging_s: 60,
             poll_idle_s: 180,
             poll_asleep_s: 600,
+            vehicles: Vec::new(),
         };
         let t = Tesla::new(config).unwrap();
         assert_eq!(t.config.api_host, "fleet-api.prd.eu.vn.cloud.tesla.com");
@@ -1638,6 +1673,7 @@ mod tests {
             poll_charging_s: 60,
             poll_idle_s: 180,
             poll_asleep_s: 600,
+            vehicles: Vec::new(),
         };
         let t = Tesla::new(config).unwrap();
         assert_eq!(t.config.api_host, "fleet-api.prd.eu.vn.cloud.tesla.com");
@@ -1653,6 +1689,7 @@ mod tests {
             poll_charging_s: 60,
             poll_idle_s: 180,
             poll_asleep_s: 900,
+            vehicles: Vec::new(),
         };
         let empty: HashMap<DeviceId, Car> = HashMap::new();
         assert_eq!(period_of(&empty, &config), Duration::from_secs(900));
@@ -1739,6 +1776,7 @@ mod tests {
             poll_charging_s: 2,
             poll_idle_s: 180,
             poll_asleep_s: 900,
+            vehicles: Vec::new(),
         };
         let id = DeviceId::new(&InstanceId::from("tesla"), "1");
         let charging = HashMap::from([(
@@ -1797,6 +1835,7 @@ mod tests {
             poll_charging_s: 60,
             poll_idle_s: 180,
             poll_asleep_s: 900,
+            vehicles: Vec::new(),
         };
         let err = Tesla::new(config).unwrap_err();
         assert!(
@@ -1812,6 +1851,7 @@ mod tests {
             poll_charging_s: 60,
             poll_idle_s: 180,
             poll_asleep_s: 900,
+            vehicles: Vec::new(),
         };
         let err = Tesla::new(config).unwrap_err();
         assert!(

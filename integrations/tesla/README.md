@@ -104,6 +104,7 @@ partner_domain = "example.com"                   # domaine public des origines a
 poll_charging_s = 300                            # lecture complète pendant la recharge
 poll_idle_s = 600                                # éveillée et au repos
 poll_asleep_s = 3600                             # endormie
+# vehicles = ["123456789"]                      # seulement ces voitures (défaut : toutes)
 ```
 
 Les hôtes sont une **liste fermée** : tout `api_host` ou `auth_host` qui n'est pas
@@ -137,6 +138,12 @@ Deux points s'écrivent, par un ordre signé : `charging` (vrai démarre la rech
 faux l'arrête) et `charge_amps` (l'intensité, de 0 à 48 A en ampères entiers ; la
 voiture borne elle-même au maximum de sa borne). Les autres points sont en lecture
 seule.
+
+### Une seule voiture d'un compte partagé
+
+`vehicles = ["<id>"]` dans `[driver.options]` ne garde que ces voitures (l'id de
+`tesla:<id>`). Les autres n'entrent pas dans la maison : ni lues, ni montrées, ni
+commandables, et retirées si elles y étaient. Vide (par défaut) : toutes les voitures.
 
 ### Commandes signées
 

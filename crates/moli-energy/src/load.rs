@@ -133,6 +133,20 @@ pub struct CurrentConfig {
     /// ordered.
     #[serde(default)]
     pub plugged: Option<String>,
+    /// What it draws, measured (W: a plug ahead of the charger). It says
+    /// whether the load runs, rather than the load's own word (a car's
+    /// charging state lags, or says « charging » while nothing flows).
+    #[serde(default)]
+    pub drawn: Option<String>,
+}
+
+/// Above this, a measured load draws (W): a car asleep on its plug takes a
+/// few watts, one charging at 1 A some 230.
+const DRAWING_W: f64 = 100.0;
+
+/// Whether the load runs: the measure when there is one, else its own word.
+fn drawing(watts: Option<f64>, said: Option<bool>) -> Option<bool> {
+    watts.map(|w| w > DRAWING_W).or(said)
 }
 
 fn default_min_a() -> f64 {
@@ -153,7 +167,10 @@ fn default_step() -> f64 {
 
 impl CurrentConfig {
     fn check(&self, id: &str) -> Result<(), String> {
-        for point in std::iter::once(&self.point).chain(&self.plugged) {
+        for point in std::iter::once(&self.point)
+            .chain(&self.plugged)
+            .chain(&self.drawn)
+        {
             if !is_point(point) {
                 return Err(format!("load {id:?}: {point:?} is not a point id"));
             }
@@ -873,7 +890,8 @@ impl Loads {
         memory: &mut Memory,
         now: u64,
     ) {
-        let on = self.switch(&load.switch);
+        let watts = current.drawn.as_deref().and_then(|p| self.number(p));
+        let on = drawing(watts, self.switch(&load.switch));
         if memory.last_tick.is_some() && on.is_some() && memory.on_seen != on {
             memory.changed = now;
         }
@@ -1177,6 +1195,7 @@ mod tests {
             deadband_w: 175.0,
             step_a: 3.0,
             plugged: Some("tesla:1/plugged_in".into()),
+            drawn: None,
         };
         let load = LoadConfig {
             id: "voiture".into(),
@@ -1409,6 +1428,17 @@ mod tests {
     }
 
     #[test]
+    fn the_plug_says_whether_it_draws_rather_than_the_car() {
+        // The car says « charging », the plug 2 W: it does not draw.
+        assert_eq!(drawing(Some(2.0), Some(true)), Some(false));
+        // 1 A is some 230 W: it draws, whatever the car says.
+        assert_eq!(drawing(Some(237.0), Some(false)), Some(true));
+        // No measure (no plug, or one offline): the car's word.
+        assert_eq!(drawing(None, Some(true)), Some(true));
+        assert_eq!(drawing(None, None), None);
+    }
+
+    #[test]
     fn a_charge_started_by_someone_else_is_cut_at_once() {
         let (mut load, current) = car();
         load.min_on_minutes = 10;
@@ -1554,6 +1584,7 @@ mod tests {
             max_a = 9
             target_grid_w = -75
             plugged = "tesla:1/plugged_in"
+            drawn = "prise:1/power"
             "#,
         )
         .unwrap();
@@ -1565,6 +1596,11 @@ mod tests {
         let current = parsed.current.unwrap();
         assert!((current.volts - 230.0).abs() < f64::EPSILON);
         assert!((current.min_a - 1.0).abs() < f64::EPSILON);
+        assert_eq!(current.drawn.as_deref(), Some("prise:1/power"));
+        let (mut load, mut bad) = car();
+        bad.drawn = Some("nowhere".into());
+        load.current = Some(bad);
+        assert!(load.check().is_err());
         let (mut load, mut bad) = car();
         bad.max_a = 0.5;
         load.current = Some(bad);

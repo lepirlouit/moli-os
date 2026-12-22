@@ -15,6 +15,13 @@
 //!   next: when it is off-peak and the load ran less than `daily_minutes` in
 //!   the cycle, it runs (hot water every morning, sun or not);
 //! - without a grid reading (the clamp offline), it falls back to off-peak.
+//!
+//! A load that takes a current (an electric car: `[energy.load.current]`) is
+//! not switched whole but followed ampere by ampere, like a solar router: the
+//! current goes down as soon as the home buys more than a margin, up when it
+//! sends out, a few amperes a step; it starts on a lasting surplus, stops at
+//! zero, and runs at its maximum in off-peak top-ups. An order the car took
+//! is not sent again and again (each costs a paid request to a car's cloud).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,6 +42,12 @@ const TICK: Duration = Duration::from_secs(15);
 /// How long a surplus (or a purchase) must last before the relay moves.
 const SUSTAINED_MS: u64 = 3 * 60_000;
 const MINUTE_MS: u64 = 60_000;
+/// The same current is not ordered again within this (a car slow to report).
+const REPEAT_MS: u64 = 5 * 60_000;
+/// A start is not ordered again within this (a full car does not draw).
+const RESTART_MS: u64 = 15 * 60_000;
+/// After a failed order (a sleeping car woken up), no order for this long.
+const QUIET_MS: u64 = 2 * 60_000;
 
 pub const MODES: [&str; 4] = ["auto", "heures_creuses", "marche", "arret"];
 
@@ -62,10 +75,97 @@ pub struct LoadConfig {
     pub min_on_minutes: u32,
     #[serde(default = "default_min")]
     pub min_off_minutes: u32,
+    /// A load that takes a current (an electric car), followed ampere by
+    /// ampere instead of switched whole.
+    #[serde(default)]
+    pub current: Option<CurrentConfig>,
 }
 
 fn default_min() -> u32 {
     10
+}
+
+/// How a modulated load's current follows the surplus.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentConfig {
+    /// The point its current is set on, in amperes (`tesla:…/charge_amps`).
+    pub point: String,
+    /// The lowest current worth running at (A); below it, the load stops.
+    #[serde(default = "default_min_a")]
+    pub min_a: f64,
+    /// The highest current to ask (A): the charger's (or the line's) limit.
+    pub max_a: f64,
+    /// The line's voltage: watts to amperes.
+    #[serde(default = "default_volts")]
+    pub volts: f64,
+    /// The grid power aimed at (W): slightly negative keeps a little going
+    /// out rather than buying.
+    #[serde(default)]
+    pub target_grid_w: f64,
+    /// No change while the grid stays this close to the target (W).
+    #[serde(default = "default_deadband")]
+    pub deadband_w: f64,
+    /// The most a step moves the current (A).
+    #[serde(default = "default_step")]
+    pub step_a: f64,
+    /// Whether the load is connected (a car's cable): unplugged, nothing is
+    /// ordered.
+    #[serde(default)]
+    pub plugged: Option<String>,
+}
+
+fn default_min_a() -> f64 {
+    1.0
+}
+
+fn default_volts() -> f64 {
+    230.0
+}
+
+fn default_deadband() -> f64 {
+    175.0
+}
+
+fn default_step() -> f64 {
+    3.0
+}
+
+impl CurrentConfig {
+    fn check(&self, id: &str) -> Result<(), String> {
+        for point in std::iter::once(&self.point).chain(&self.plugged) {
+            if !is_point(point) {
+                return Err(format!("load {id:?}: {point:?} is not a point id"));
+            }
+        }
+        let finite = [
+            self.min_a,
+            self.max_a,
+            self.volts,
+            self.target_grid_w,
+            self.deadband_w,
+            self.step_a,
+        ]
+        .iter()
+        .all(|v| v.is_finite());
+        if !finite
+            || !(0.0..=80.0).contains(&self.min_a)
+            || !(1.0..=80.0).contains(&self.max_a)
+            || self.min_a > self.max_a
+            || !(100.0..=400.0).contains(&self.volts)
+            || self.deadband_w < 0.0
+            || self.step_a < 1.0
+        {
+            return Err(format!(
+                "load {id:?}: current: 0 ≤ min_a ≤ max_a ≤ 80 A, volts 100–400, deadband_w ≥ 0, step_a ≥ 1"
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn is_point(point: &str) -> bool {
+    matches!(point.split_once('/'), Some((device, key)) if device.contains(':') && !key.is_empty())
 }
 
 /// An off-peak stretch in minutes after local midnight; `end < start`
@@ -115,10 +215,12 @@ impl LoadConfig {
             ));
         }
         for point in [&self.switch, &self.grid] {
-            match point.split_once('/') {
-                Some((device, key)) if device.contains(':') && !key.is_empty() => {}
-                _ => return Err(format!("load {:?}: {point:?} is not a point id", self.id)),
+            if !is_point(point) {
+                return Err(format!("load {:?}: {point:?} is not a point id", self.id));
             }
+        }
+        if let Some(current) = &self.current {
+            current.check(&self.id)?;
         }
         if !(self.power_w.is_finite() && self.power_w > 0.0) {
             return Err(format!("load {:?}: power_w must be above 0", self.id));
@@ -161,6 +263,11 @@ pub struct Memory {
     was_offpeak: bool,
     /// The relay as last seen (a change by hand restarts `changed`).
     on_seen: Option<bool>,
+    /// A modulated load: the last current ordered and when, the last start
+    /// ordered, and no order before `quiet_until` (one just failed).
+    amps_ordered: Option<(f64, u64)>,
+    start_ordered: Option<u64>,
+    quiet_until: u64,
 }
 
 /// Why the load is (or is about to be) on or off.
@@ -175,6 +282,7 @@ pub enum Reason {
     Waiting,
     NoGrid,
     Holding,
+    Unplugged,
 }
 
 impl Reason {
@@ -190,8 +298,144 @@ impl Reason {
             Self::Waiting => "attente_surplus",
             Self::NoGrid => "compteur_absent",
             Self::Holding => "duree_minimale",
+            Self::Unplugged => "debranchee",
         }
     }
+}
+
+/// Time run, and the cycle: it ends when an off-peak stretch ends.
+fn account(memory: &mut Memory, now: u64, on: Option<bool>, offpeak: bool) {
+    if let (Some(last), Some(true)) = (memory.last_tick, on) {
+        memory.ran_ms += now.saturating_sub(last).min(5 * MINUTE_MS);
+    }
+    if memory.was_offpeak && !offpeak {
+        memory.ran_ms = 0;
+    }
+    memory.last_tick = Some(now);
+    memory.was_offpeak = offpeak;
+}
+
+/// What the controller sees of a modulated load at one tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeenCurrent {
+    pub now: u64,
+    /// Signed power at the main feed (W), if known.
+    pub grid_w: Option<f64>,
+    /// Whether it draws (a car: charging), if known.
+    pub on: Option<bool>,
+    /// The current it is set to (A), if known.
+    pub amps: Option<f64>,
+    /// Whether it is connected (a car's cable), if known.
+    pub plugged: Option<bool>,
+    pub offpeak: bool,
+}
+
+/// One tick of a modulated load: the current wanted (`0` = stopped,
+/// `None` = leave it as it is), and why.
+pub fn decide_current(
+    load: &LoadConfig,
+    current: &CurrentConfig,
+    mode: &str,
+    memory: &mut Memory,
+    seen: SeenCurrent,
+) -> (Option<f64>, Reason) {
+    account(memory, seen.now, seen.on, seen.offpeak);
+    if seen.plugged == Some(false) {
+        memory.surplus_since = None;
+        return (None, Reason::Unplugged);
+    }
+    let max = current.max_a;
+    match mode {
+        "marche" => return (Some(max), Reason::Forced),
+        "arret" => return (Some(0.0), Reason::Stopped),
+        "heures_creuses" => return (Some(if seen.offpeak { max } else { 0.0 }), Reason::OffPeak),
+        _ => {}
+    }
+    if seen.offpeak && memory.ran_ms < u64::from(load.daily_minutes) * MINUTE_MS {
+        return (Some(max), Reason::TopUp);
+    }
+    let Some(grid) = seen.grid_w else {
+        memory.surplus_since = None;
+        return (None, Reason::NoGrid);
+    };
+    let on = seen.on.unwrap_or(false);
+    // What it runs at: nothing while it does not draw.
+    let now_a = if on {
+        seen.amps.unwrap_or(0.0).clamp(0.0, max)
+    } else {
+        0.0
+    };
+    let error = grid - current.target_grid_w;
+    let since_change = seen.now.saturating_sub(memory.changed);
+    if error > current.deadband_w {
+        memory.surplus_since = None;
+        if now_a <= 0.0 {
+            return (None, Reason::Waiting);
+        }
+        let down = (error / current.volts).ceil().clamp(1.0, current.step_a);
+        let next = now_a - down;
+        if next < current.min_a {
+            if since_change < u64::from(load.min_on_minutes) * MINUTE_MS {
+                return (None, Reason::Holding);
+            }
+            return (Some(0.0), Reason::Buying);
+        }
+        return (Some(next), Reason::Surplus);
+    }
+    if error < -current.deadband_w {
+        let up = (-error / current.volts).floor().clamp(1.0, current.step_a);
+        if now_a <= 0.0 {
+            // Starting: on a surplus that lasts, and that is worth it.
+            let since = *memory.surplus_since.get_or_insert(seen.now);
+            let start = up.max(current.min_a).min(max);
+            if (-error) < start * current.volts * 0.9
+                || seen.now.saturating_sub(since) < SUSTAINED_MS
+            {
+                return (None, Reason::Waiting);
+            }
+            if since_change < u64::from(load.min_off_minutes) * MINUTE_MS {
+                return (None, Reason::Holding);
+            }
+            return (Some(start), Reason::Surplus);
+        }
+        return (Some((now_a + up).min(max)), Reason::Surplus);
+    }
+    memory.surplus_since = None;
+    (
+        None,
+        if now_a > 0.0 {
+            Reason::Surplus
+        } else {
+            Reason::Waiting
+        },
+    )
+}
+
+/// The orders that bring a modulated load to `wanted` amperes: the current
+/// first, then the start; or the stop. An order already given and taken is
+/// not repeated: the same current within [`REPEAT_MS`], a start within
+/// [`RESTART_MS`] (a full car answers « complete » and does not draw).
+fn orders_for(wanted: f64, seen: SeenCurrent, memory: &Memory) -> (Option<f64>, Option<bool>) {
+    if seen.now < memory.quiet_until {
+        return (None, None);
+    }
+    if wanted <= 0.0 {
+        return (None, (seen.on == Some(true)).then_some(false));
+    }
+    let recent = |at: u64, window: u64| seen.now.saturating_sub(at) < window;
+    // Whole amperes: closer than half an ampere is the same current.
+    let same = |a: f64| (a - wanted).abs() < 0.5;
+    let amps = (!seen.amps.is_some_and(same)
+        && !memory
+            .amps_ordered
+            .is_some_and(|(a, at)| same(a) && recent(at, REPEAT_MS)))
+    .then_some(wanted);
+    let start = (seen.on != Some(true)
+        && !memory
+            .start_ordered
+            .is_some_and(|at| recent(at, RESTART_MS)))
+    .then_some(true);
+    (amps, start)
 }
 
 /// One tick: the relay state wanted (`None` = leave it), and why.
@@ -201,15 +445,7 @@ pub fn decide(
     memory: &mut Memory,
     seen: Seen,
 ) -> (Option<bool>, Reason) {
-    // Time run, and the cycle: it ends when an off-peak stretch ends.
-    if let (Some(last), Some(true)) = (memory.last_tick, seen.on) {
-        memory.ran_ms += seen.now.saturating_sub(last).min(5 * MINUTE_MS);
-    }
-    if memory.was_offpeak && !seen.offpeak {
-        memory.ran_ms = 0;
-    }
-    memory.last_tick = Some(seen.now);
-    memory.was_offpeak = seen.offpeak;
+    account(memory, seen.now, seen.on, seen.offpeak);
 
     let wanted = |on: bool, reason| (Some(on), reason);
     match mode {
@@ -435,6 +671,11 @@ impl Loads {
             Some(Value::Text(m)) => m.to_string(),
             _ => "auto".to_owned(),
         };
+        if let Some(current) = &load.current {
+            self.step_current(ctx, id, load, current, &mode, memory, now)
+                .await;
+            return;
+        }
         let on = self.switch(&load.switch);
         if memory.last_tick.is_some() && on.is_some() && memory.on_seen != on {
             memory.changed = now; // moved by hand, or by the order below
@@ -466,6 +707,87 @@ impl Loads {
             {
                 Ok(()) => memory.changed = now,
                 Err(e) => tracing::warn!(load = load.id, error = %e, "driven load: order refused"),
+            }
+        }
+    }
+}
+
+impl Loads {
+    /// One tick of a modulated load: decide, then order what differs.
+    #[allow(clippy::too_many_arguments)]
+    async fn step_current(
+        &self,
+        ctx: &DriverCtx,
+        id: &DeviceId,
+        load: &LoadConfig,
+        current: &CurrentConfig,
+        mode: &str,
+        memory: &mut Memory,
+        now: u64,
+    ) {
+        let on = self.switch(&load.switch);
+        if memory.last_tick.is_some() && on.is_some() && memory.on_seen != on {
+            memory.changed = now;
+        }
+        memory.on_seen = on;
+        let seen = SeenCurrent {
+            now,
+            grid_w: self.number(&load.grid),
+            on,
+            amps: self.number(&current.point),
+            plugged: current.plugged.as_deref().and_then(|p| self.switch(p)),
+            offpeak: self.offpeak(load, now),
+        };
+        let (wanted, reason) = decide_current(load, current, mode, memory, seen);
+        ctx.set_state(id, "reason", Value::Text(reason.key().into()));
+        #[allow(clippy::cast_precision_loss)]
+        ctx.set_state(
+            id,
+            "ran_minutes",
+            Value::Float((memory.ran_ms / MINUTE_MS) as f64),
+        );
+        let Some(wanted) = wanted else {
+            return;
+        };
+        let (amps, switch) = orders_for(wanted, seen, memory);
+        let actor = format!("charge « {} »", load.name);
+        if let Some(amps) = amps {
+            let point = PointId::from(current.point.clone());
+            match self
+                .hub
+                .command(
+                    &point,
+                    Value::Float(amps),
+                    Origin::System,
+                    Some(actor.clone()),
+                )
+                .await
+            {
+                Ok(()) => memory.amps_ordered = Some((amps, now)),
+                Err(e) => {
+                    tracing::warn!(load = load.id, error = %e, "driven load: current refused");
+                    memory.quiet_until = now + QUIET_MS;
+                    return;
+                }
+            }
+        }
+        if let Some(start) = switch {
+            let point = PointId::from(load.switch.clone());
+            match self
+                .hub
+                .command(&point, Value::Bool(start), Origin::System, Some(actor))
+                .await
+            {
+                Ok(()) => {
+                    memory.changed = now;
+                    if start {
+                        memory.start_ordered = Some(now);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(load = load.id, error = %e, "driven load: order refused");
+                    memory.quiet_until = now + QUIET_MS;
+                }
             }
         }
     }
@@ -604,7 +926,317 @@ mod tests {
             daily_minutes: 120,
             min_on_minutes: 10,
             min_off_minutes: 10,
+            current: None,
         }
+    }
+
+    /// A car on a 9 A line, aiming at 75 W going out, ±175 W.
+    fn car() -> (LoadConfig, CurrentConfig) {
+        let current = CurrentConfig {
+            point: "tesla:1/charge_amps".into(),
+            min_a: 1.0,
+            max_a: 9.0,
+            volts: 230.0,
+            target_grid_w: -75.0,
+            deadband_w: 175.0,
+            step_a: 3.0,
+            plugged: Some("tesla:1/plugged_in".into()),
+        };
+        let load = LoadConfig {
+            id: "voiture".into(),
+            name: "Voiture".into(),
+            switch: "tesla:1/charging".into(),
+            grid: "pince:p/power".into(),
+            power_w: 2070.0,
+            offpeak: vec!["22:00-06:00".into()],
+            daily_minutes: 0,
+            min_on_minutes: 0,
+            min_off_minutes: 0,
+            current: Some(current.clone()),
+        };
+        (load, current)
+    }
+
+    fn at(now_min: u64, grid: f64, on: bool, amps: f64) -> SeenCurrent {
+        SeenCurrent {
+            now: 3_600_000 * 100 + now_min * MINUTE_MS,
+            grid_w: Some(grid),
+            on: Some(on),
+            amps: Some(amps),
+            plugged: Some(true),
+            offpeak: false,
+        }
+    }
+
+    #[test]
+    fn the_current_follows_the_surplus_a_few_amperes_a_step() {
+        let (load, current) = car();
+        let mut memory = Memory::default();
+        // Charging at 5 A, 1 kW going out: up, at most 3 A.
+        let (wanted, why) = decide_current(
+            &load,
+            &current,
+            "auto",
+            &mut memory,
+            at(0, -1000.0, true, 5.0),
+        );
+        assert_eq!((wanted, why), (Some(8.0), Reason::Surplus));
+        // Never above the maximum.
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "auto",
+                &mut memory,
+                at(1, -1000.0, true, 8.0)
+            )
+            .0,
+            Some(9.0)
+        );
+        // Buying 500 W: down, by what it takes (500 + 75 W → 3 A).
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "auto",
+                &mut memory,
+                at(2, 500.0, true, 9.0)
+            )
+            .0,
+            Some(6.0)
+        );
+        // Buying a little: one ampere.
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "auto",
+                &mut memory,
+                at(3, 150.0, true, 6.0)
+            )
+            .0,
+            Some(5.0)
+        );
+        // Within the margin: left as it is.
+        let (wanted, why) =
+            decide_current(&load, &current, "auto", &mut memory, at(4, 50.0, true, 5.0));
+        assert_eq!((wanted, why), (None, Reason::Surplus));
+        // Buying more than the lowest current can save: stopped.
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "auto",
+                &mut memory,
+                at(5, 800.0, true, 1.0)
+            ),
+            (Some(0.0), Reason::Buying)
+        );
+    }
+
+    #[test]
+    fn it_starts_only_on_a_surplus_that_lasts_and_is_worth_it() {
+        let (load, current) = car();
+        let mut memory = Memory::default();
+        // 400 W out: worth 1 A, but only after three minutes.
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "auto",
+                &mut memory,
+                at(0, -400.0, false, 0.0)
+            ),
+            (None, Reason::Waiting)
+        );
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "auto",
+                &mut memory,
+                at(2, -400.0, false, 0.0)
+            )
+            .0,
+            None
+        );
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "auto",
+                &mut memory,
+                at(3, -400.0, false, 0.0)
+            ),
+            (Some(1.0), Reason::Surplus)
+        );
+        // A cloud: the clock starts again.
+        let mut memory = Memory::default();
+        decide_current(
+            &load,
+            &current,
+            "auto",
+            &mut memory,
+            at(0, -400.0, false, 0.0),
+        );
+        decide_current(
+            &load,
+            &current,
+            "auto",
+            &mut memory,
+            at(2, 100.0, false, 0.0),
+        );
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "auto",
+                &mut memory,
+                at(4, -400.0, false, 0.0)
+            )
+            .0,
+            None
+        );
+        // A car stopped while it is set to 6 A runs at nothing: no stop order.
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "auto",
+                &mut Memory::default(),
+                at(0, 600.0, false, 6.0)
+            ),
+            (None, Reason::Waiting)
+        );
+    }
+
+    #[test]
+    fn the_family_mode_and_the_off_peak_hours_win() {
+        let (mut load, current) = car();
+        let mut memory = Memory::default();
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "marche",
+                &mut memory,
+                at(0, 900.0, true, 2.0)
+            )
+            .0,
+            Some(9.0)
+        );
+        assert_eq!(
+            decide_current(
+                &load,
+                &current,
+                "arret",
+                &mut memory,
+                at(0, -3000.0, true, 9.0)
+            )
+            .0,
+            Some(0.0)
+        );
+        let mut night = at(0, 900.0, false, 0.0);
+        night.offpeak = true;
+        assert_eq!(
+            decide_current(&load, &current, "heures_creuses", &mut memory, night).0,
+            Some(9.0)
+        );
+        // In `auto`, the off-peak top-up runs at the maximum.
+        load.daily_minutes = 120;
+        assert_eq!(
+            decide_current(&load, &current, "auto", &mut Memory::default(), night),
+            (Some(9.0), Reason::TopUp)
+        );
+        // Unplugged: nothing is ordered, whatever the mode.
+        let mut unplugged = at(0, -3000.0, false, 0.0);
+        unplugged.plugged = Some(false);
+        assert_eq!(
+            decide_current(&load, &current, "marche", &mut memory, unplugged),
+            (None, Reason::Unplugged)
+        );
+        // No meter: left as it is.
+        let mut blind = at(0, 0.0, true, 5.0);
+        blind.grid_w = None;
+        assert_eq!(
+            decide_current(&load, &current, "auto", &mut memory, blind),
+            (None, Reason::NoGrid)
+        );
+    }
+
+    #[test]
+    fn an_order_taken_is_not_repeated() {
+        let mut memory = Memory::default();
+        let seen = at(0, -1000.0, false, 0.0);
+        // Current first, then the start.
+        assert_eq!(orders_for(6.0, seen, &memory), (Some(6.0), Some(true)));
+        memory.amps_ordered = Some((6.0, seen.now));
+        memory.start_ordered = Some(seen.now);
+        // The car has not reported yet: nothing again for a while.
+        assert_eq!(
+            orders_for(6.0, at(1, -1000.0, false, 0.0), &memory),
+            (None, None)
+        );
+        // A full car still does not draw a quarter of an hour later: started again.
+        assert_eq!(
+            orders_for(6.0, at(16, -1000.0, false, 6.0), &memory),
+            (None, Some(true))
+        );
+        // Charging at the current wanted: nothing.
+        assert_eq!(
+            orders_for(6.0, at(2, -1000.0, true, 6.0), &memory),
+            (None, None)
+        );
+        // Stop: only a car that draws.
+        assert_eq!(
+            orders_for(0.0, at(2, 500.0, true, 6.0), &memory),
+            (None, Some(false))
+        );
+        assert_eq!(
+            orders_for(0.0, at(2, 500.0, false, 6.0), &memory),
+            (None, None)
+        );
+        // After a failed order, quiet.
+        memory.quiet_until = at(3, 0.0, false, 0.0).now;
+        assert_eq!(
+            orders_for(8.0, at(2, -1000.0, true, 6.0), &memory),
+            (None, None)
+        );
+        assert_eq!(
+            orders_for(8.0, at(3, -1000.0, true, 6.0), &memory),
+            (Some(8.0), None)
+        );
+    }
+
+    #[test]
+    fn a_current_section_is_read_and_checked() {
+        let parsed: LoadConfig = toml::from_str(
+            r#"
+            id = "voiture"
+            name = "Voiture"
+            switch = "tesla:1/charging"
+            grid = "pince:p/power"
+            power_w = 2070
+            [current]
+            point = "tesla:1/charge_amps"
+            max_a = 9
+            target_grid_w = -75
+            plugged = "tesla:1/plugged_in"
+            "#,
+        )
+        .unwrap();
+        parsed.check().unwrap();
+        let current = parsed.current.unwrap();
+        assert!((current.volts - 230.0).abs() < f64::EPSILON);
+        assert!((current.min_a - 1.0).abs() < f64::EPSILON);
+        let (mut load, mut bad) = car();
+        bad.max_a = 0.5;
+        load.current = Some(bad);
+        assert!(load.check().is_err());
+        let (mut load, mut bad) = car();
+        bad.point = "nowhere".into();
+        load.current = Some(bad);
+        assert!(load.check().is_err());
     }
 
     fn seen(now_min: u64, grid: Option<f64>, on: bool, offpeak: bool) -> Seen {

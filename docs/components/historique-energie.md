@@ -243,3 +243,36 @@ daily_minutes = 120                      # au moins, par cycle, complété en he
   de la pince : comportement « heures creuses ». Un relais bougé à la main recommence la
   durée minimale. Une charge dont le relais commande la bobine d'un contacteur (sur « Auto »)
   convient telle quelle.
+
+  **Charge modulée** (une voiture électrique) : avec une section `[energy.load.current]`,
+  la charge n'est plus mise en marche d'un bloc, son intensité suit le surplus ampère par
+  ampère, comme un routeur solaire. `switch` est alors le point qui démarre et arrête la
+  charge (`tesla:<id>/charging`), `current.point` celui de l'intensité.
+
+```toml
+[[energy.load]]
+id = "voiture"
+name = "Voiture"
+switch = "tesla:123456789/charging"
+grid = "p1:aabbccddeeff/power"
+power_w = 2070                           # à l'intensité maximale
+[energy.load.current]
+point = "tesla:123456789/charge_amps"
+max_a = 9                                # la limite de la ligne ou de la borne
+target_grid_w = -75                      # viser un peu d'injection plutôt que d'achat
+plugged = "tesla:123456789/plugged_in"   # débranchée : rien n'est commandé
+# min_a = 1 ; volts = 230 ; deadband_w = 175 ; step_a = 3
+```
+
+  En `auto`, toutes les 15 s : si la maison achète plus que `deadband_w` au-delà de la
+  cible, l'intensité baisse de ce qu'il faut (`écart / volts`, arrondi au-dessus, au plus
+  `step_a`) ; si elle injecte plus que la marge, elle monte d'autant (arrondi au-dessous).
+  Sous `min_a`, la charge s'arrête (`achat_reseau`, jamais avant `min_on_minutes`). Arrêtée,
+  elle redémarre sur un surplus qui dure 3 min et qui vaut au moins 90 % de `min_a`
+  (jamais avant `min_off_minutes`). En heures creuses, le complément (`daily_minutes`) et le
+  mode `heures_creuses` chargent à `max_a` ; `marche` charge à `max_a`, `arret` arrête.
+  Chaque ordre coûte une requête au cloud de la voiture : une intensité déjà demandée n'est
+  pas redemandée avant 5 min, un démarrage avant 15 min (une voiture pleine répond
+  « complete » et ne tire rien) ; un ordre refusé (voiture endormie qu'on réveille) met la
+  charge en pause 2 min. Sans pince : rien ne bouge (`compteur_absent`). Raison
+  supplémentaire : `debranchee`.

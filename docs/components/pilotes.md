@@ -616,6 +616,51 @@ choisissons le programme « Calendrier » (ou un mode, ci-dessous).
   et le calendrier reprend — et les pièces que le mode avait coupées reviennent en `auto`, dès
   le démarrage.
 
+## Réveil : l'aube, la radio, et seulement si on a dormi à la maison (`crates/moli-wakeup`)
+
+Pas un pilote à déclarer : dès que `moli.toml` a un `[[wakeup]]`, Moli lance l'instance `reveil`
+et publie **un appareil par réveil**, `reveil:<id>`. À l'heure dite moins `dawn_minutes`, la lampe
+fait une aube (du rouge sombre au blanc chaud, toutes les 6 s) ; à l'heure, la radio part sur
+l'enceinte, de 5 % jusqu'à `volume` par pas de 5 toutes les 15 s, pour `ring_minutes`. La lampe
+s'éteint `light_minutes` après l'heure, même si on a coupé le réveil avant. L'enceinte ne joue
+pas dans les deux minutes : le téléphone de la personne sonne à sa place (point `wake` de
+l'appli Moli) jusqu'à ce qu'on coupe, 15 min au plus.
+
+**Présence**, comme les réveils de Home Assistant qui lisent `person.x` dans `zone.home`, mais
+demandée fraîche : 3 min avant l'aube, la maison demande aux téléphones de la personne où ils
+sont (point `locate`), et attend leur réponse (`personnes:<person>/located` plus récente que la
+question) jusqu'à 2 min dans l'aube. Puis `personnes:<person>/home` décide, sinon le premier
+point `presence` connu (le réseau de la maison) ; rien de connu : il sonne. Absent : rien du tout
+(ni lampe ni radio), `last` = `away`.
+
+```toml
+[[wakeup]]
+id = "chambre"
+name = "Réveil"
+person = "alex"                       # personnes:alex, et ses téléphones
+presence = ["presence:alex/home"]     # si le téléphone ne dit rien
+light = "wled:aabbccddeeff"           # points brightness, color, on
+speaker = "cuisine:192.0.2.40"        # une enceinte `cast` : play_url, volume, media_state
+power = "prise-6:aabbccddeeff/prise"  # allumée d'abord (facultatif)
+radio = "https://radio.example/stream.aac"
+time = "07:00"                        # le premier réglage
+dawn_minutes = 10
+light_minutes = 5
+volume = 50
+ring_minutes = 60
+```
+
+- **Points** : `time` ✎ (`HH:MM`, l'heure de la musique), `on` ✎, `saturday` ✎, `sunday` ✎ (il
+  sonne en semaine, et les jours de week-end cochés), `ringing` (écrire `false` coupe), `test` ✎
+  (sonne tout de suite, en une minute et moins fort), `radio` ✎ (la radio à la demande, à 25 %,
+  jusqu'à ce qu'on la coupe ici ou sur l'enceinte), `next` (le prochain réveil), `last` (`rang`,
+  `away`, `stopped`, `phone`), `last_ring` (le dernier réveil traité : jamais deux fois, même
+  après un redémarrage).
+- Un réglage changé il y a moins d'une minute ne sonne pas encore. Les ordres partent au nom du
+  réveil (`Origin::System`, « réveil « … » » dans le journal).
+- `moli-os check-config` refuse un identifiant hors `a-z0-9_-`, une heure qui n'est pas `HH:MM`,
+  `volume` hors 5–100, un point ou un appareil mal écrit, une radio qui n'est pas `http(s)`.
+
 ## `z2m` : Zigbee via Zigbee2MQTT (`crates/moli-z2m`)
 
 - **Couvre** : tous les appareils Zigbee que Zigbee2MQTT sait décrire (~4 000), sans code par marque.

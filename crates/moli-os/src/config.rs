@@ -84,6 +84,10 @@ pub struct Config {
     /// device `chauffage:<id>`.
     #[serde(default, rename = "heating_source")]
     pub heating_sources: Vec<moli_heating::Source>,
+    /// Alarm clocks: a dawn on a light, a radio on a speaker, only when the
+    /// person slept at home. Moli runs them as instance `reveil`.
+    #[serde(default)]
+    pub wakeup: Vec<moli_wakeup::Alarm>,
     /// The home's own assistant (absent: no conversation in the dashboard).
     /// Its API key: `moli-os secrets set assistant api_key`.
     #[serde(default)]
@@ -436,6 +440,7 @@ pub(crate) fn reserved_instance(id: &str) -> bool {
         moli_outdoor::INSTANCE,
         moli_scenes::INSTANCE,
         moli_heating::INSTANCE,
+        moli_wakeup::INSTANCE,
         moli_api::PEOPLE_INSTANCE,
     ]
     .contains(&id)
@@ -694,6 +699,7 @@ impl Config {
 
     fn check_heating(&self, guard: &GuardPolicy) -> anyhow::Result<()> {
         moli_heating::check(&self.heating).map_err(|e| anyhow::anyhow!("[[heating]] {e}"))?;
+        moli_wakeup::check(&self.wakeup).map_err(|e| anyhow::anyhow!("[[wakeup]] {e}"))?;
         if let Some(house) = &self.heating_house {
             moli_heating::house::check(house, &self.heating)?;
             // Anyone may write a helper: an agent would empty the house

@@ -1752,6 +1752,7 @@ fn spawn_house_drivers(
             cancel.clone(),
         ));
     }
+    tasks.extend(spawn_wakeup(config, hub, cancel));
     if let Some(energy) = energy {
         tasks.push(spawn_driver(
             hub,
@@ -1777,6 +1778,29 @@ fn spawn_house_drivers(
         }
     }
     tasks
+}
+
+/// The alarm clocks (`[[wakeup]]`), as instance `reveil`.
+fn spawn_wakeup(
+    config: &Config,
+    hub: &Hub,
+    cancel: &CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if config.wakeup.is_empty() {
+        return None;
+    }
+    // The alarms ring on the house's clock; an unknown zone falls back to UTC.
+    let zone = jiff::tz::TimeZone::get(&config.zone.name).unwrap_or(jiff::tz::TimeZone::UTC);
+    Some(spawn_driver(
+        hub,
+        InstanceId::from(moli_wakeup::INSTANCE),
+        Arc::new(moli_wakeup::Wakeup::new(
+            hub.clone(),
+            config.wakeup.clone(),
+            zone,
+        )),
+        cancel.clone(),
+    ))
 }
 
 /// The household's people (`data/people.json`), and the driver that says

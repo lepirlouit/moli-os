@@ -230,6 +230,16 @@ timezone = "Europe/Paris"
 # name = "South"
 # azimuth = 180                 # where the façade looks, clockwise from north
 
+# Alarm clock: a dawn on a light, then a radio on a cast speaker, only when the
+# person slept at home (docs/components/pilotes.md, « Réveil »), as instance reveil.
+# [[wakeup]]
+# id = "chambre"
+# person = "alex"
+# light = "wled:aabbccddeeff"
+# speaker = "cuisine:192.0.2.40"
+# radio = "https://radio.example/stream.aac"
+# time = "07:00"
+
 # Heating: a room's own thermostat on the room's sensor (docs/components/pilotes.md,
 # « Chauffage »), as instance chauffage, one device per room, and the heat source
 # its demand starts.

@@ -17,6 +17,7 @@ mémoire.
 | Cellier | pas de section `[pantry]` |
 | Luminaires, scènes, rythme | pas de `[[fixture]]`, de `[[scene]]` ni de `[rhythm]` |
 | Chauffage | pas de `[[heating]]` |
+| Réveil | pas de `[[wakeup]]` |
 | Météo extérieure | pas de section `[outdoor]` |
 | Calendriers | pas de pilote `calendar` |
 

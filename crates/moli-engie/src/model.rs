@@ -472,6 +472,12 @@ pub struct Usage {
 }
 
 impl Usage {
+    fn empty(item: &Json) -> bool {
+        let mut u = Self::default();
+        u.add(item);
+        u == Self::default()
+    }
+
     fn add(&mut self, item: &Json) {
         let e = &item["energy"];
         self.offtake_kwh += number(&e["electricity"]["offtake"]["kWhSum"]).unwrap_or(0.0);
@@ -491,7 +497,10 @@ pub fn usage(json: &Json, day: Date, first: Date) -> (Option<Usage>, Usage) {
         let Some(start) = date(&item["start"]) else {
             continue;
         };
-        if start == day {
+        // A day ENGIE has only part of (the meter sends it later), or
+        // nothing at all of yet: not that day's figures.
+        let partial = item["partialData"] == Json::Bool(true);
+        if start == day && !partial && !Usage::empty(item) {
             one.get_or_insert_with(Usage::default).add(item);
         }
         if start >= first {
@@ -519,8 +528,11 @@ pub fn surplus(json: &Json, day: Date) -> Option<Surplus> {
             .trim_end_matches("_surplus")
             .to_owned()
     });
+    let known = level.as_deref().is_some_and(|l| l != "no_data");
     let best = items(&f["details"])
+        .filter(|_| known)
         .filter_map(|d| Some((number(&d["value"])?, time(&d["startTime"])?)))
+        .filter(|(v, _)| *v > 0.0)
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, t)| t);
     Some(Surplus { level, best })
@@ -937,6 +949,21 @@ mod tests {
             ),
             (15.0, 3.0, 30.0, 7.0)
         );
+        // A day ENGIE has only part of, or only zeros of: not that day's figures.
+        let mut partial = day("2026-12-03", 1.0, 0.0, 0.0, 0.5);
+        partial["partialData"] = Json::Bool(true);
+        let odd = serde_json::json!({"items": [partial, day("2026-12-04", 0.0, 0.0, 0.0, 0.0)]});
+        let first: Date = "2026-12-01".parse().unwrap();
+        assert!(
+            usage(&odd, "2026-12-03".parse().unwrap(), first)
+                .0
+                .is_none()
+        );
+        assert!(
+            usage(&odd, "2026-12-04".parse().unwrap(), first)
+                .0
+                .is_none()
+        );
         // No data for the day yet.
         assert!(
             usage(
@@ -959,6 +986,10 @@ mod tests {
         assert_eq!(s.level.as_deref(), Some("high"));
         assert_eq!(s.best, Some("2026-07-08T10:00:00Z".parse().unwrap()));
         assert!(surplus(&json, "2026-07-09".parse().unwrap()).is_none());
+        let none = serde_json::json!({"forecasts": [{"forecastDate": "2026-12-23", "level": "NO_DATA", "details": [
+            {"startTime": "2026-12-23T20:00:00+01:00", "value": 0.0}]}]});
+        let s = surplus(&none, "2026-12-23".parse().unwrap()).unwrap();
+        assert_eq!((s.level.as_deref(), s.best), (Some("no_data"), None));
         assert_eq!(
             delivery_point(
                 &serde_json::json!({"items": [{"ean": "5414"}, {"eanWithSuffix": "5414_ID1"}]})

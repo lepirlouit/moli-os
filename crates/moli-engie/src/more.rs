@@ -283,11 +283,21 @@ pub(crate) async fn contract(
     .await?
     {
         let (day, total) = model::usage(&j, yesterday, first);
-        if let Some(d) = day {
-            set_number(ctx, id, "yesterday_offtake_kwh", Some(d.offtake_kwh));
-            set_number(ctx, id, "yesterday_injection_kwh", Some(d.injection_kwh));
-            set_number(ctx, id, "yesterday_gas_kwh", Some(d.gas_kwh));
-            set_number(ctx, id, "yesterday_cost", Some(d.cost));
+        // Not known yet: nothing shown, rather than the day before's figures.
+        let d = day.map(|d| [d.offtake_kwh, d.injection_kwh, d.gas_kwh, d.cost]);
+        for (n, key) in [
+            "yesterday_offtake_kwh",
+            "yesterday_injection_kwh",
+            "yesterday_gas_kwh",
+            "yesterday_cost",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            match d {
+                Some(v) => set_number(ctx, id, key, Some(v[n])),
+                None => ctx.set_state(id, key, Value::Null),
+            }
         }
         set_number(ctx, id, "month_offtake_kwh", Some(total.offtake_kwh));
         set_number(ctx, id, "month_injection_kwh", Some(total.injection_kwh));

@@ -36,6 +36,8 @@ const ALERT_TTL_S: u64 = 120;
 /// How long a wake-up call may wait: longer than an alert, it is still
 /// useful late, but never by the afternoon.
 const WAKE_TTL_S: u64 = 600;
+/// A position asked for a wake-up call: past this, it is decided without it.
+const LOCATE_TTL_S: u64 = 180;
 
 /// What a push does on the phone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +81,24 @@ fn stop_payload(token: &str) -> Json {
         "data": { "moli": "wake_stop" },
         "ttl": WAKE_TTL_S,
     })
+}
+
+/// Nothing shown: the app reports where the phone is now (a data message
+/// the app wakes up for, even closed). Short-lived: a late answer is worth
+/// nothing to the wake-up call that asked.
+fn locate_payload(token: &str) -> Json {
+    json!({
+        "to": token,
+        "priority": "high",
+        "data": { "moli": "locate" },
+        "_contentAvailable": true,
+        "ttl": LOCATE_TTL_S,
+    })
+}
+
+/// Asks this phone where it is.
+pub(crate) async fn locate(token: &str) -> Result<(), String> {
+    post(&locate_payload(token)).await
 }
 
 /// Sends one notification; the error says why it did not leave.
@@ -135,6 +155,15 @@ async fn post(payload: &Json) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_where_a_phone_is_shows_nothing() {
+        let ask = locate_payload("t");
+        assert_eq!(ask["data"]["moli"], "locate");
+        assert_eq!(ask["priority"], "high");
+        assert!(ask.get("title").is_none() && ask.get("body").is_none());
+        assert_eq!(ask["ttl"], LOCATE_TTL_S);
+    }
 
     #[test]
     fn a_first_line_is_the_title() {

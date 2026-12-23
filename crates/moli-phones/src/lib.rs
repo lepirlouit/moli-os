@@ -668,6 +668,19 @@ fn device(ctx: &DriverCtx, phone: &Phone) -> Device {
                 unit: None,
                 semantic: Semantic::Other,
             },
+            // Nothing shown: the app answers with a fresh report (where the
+            // phone is), as Home Assistant's `request_location_update`.
+            PointSpec {
+                key: "locate".into(),
+                label: moli_i18n::tr!("pilotes.phones.localiser").into(),
+                kind: Kind::Binary,
+                access: Access {
+                    read: false,
+                    write: true,
+                },
+                unit: None,
+                semantic: Semantic::Other,
+            },
             // Said aloud on the phone until the person stops it.
             PointSpec {
                 key: "wake".into(),
@@ -724,21 +737,8 @@ async fn run(this: &Phones, ctx: &mut DriverCtx) -> anyhow::Result<()> {
     }
 }
 
-/// `push`: a notification to this phone (a title line, then the message;
-/// or a single line). `push_alert`: the same, and the app opens by itself.
-/// `wake`: the app says the message aloud until the person stops it; an
-/// empty text stops it from here.
-async fn notify(this: &Phones, command: &moli_runtime::CommandRequest) -> Result<(), String> {
-    let (key, value) = (&*command.key, &command.value);
-    let Value::Text(text) = value else {
-        return Err(moli_i18n::tr!("pilotes.phones.du_texte", point = key));
-    };
-    let kind = match key {
-        "push" => push::Kind::Plain,
-        "push_alert" => push::Kind::Alert,
-        "wake" => push::Kind::Wake,
-        _ => return Err(moli_i18n::tr!("pilotes.phones.se_notifie")),
-    };
+/// The push token of the phone `command` is for, if it still belongs here.
+fn token_of(this: &Phones, command: &moli_runtime::CommandRequest) -> Result<String, String> {
     let id = command
         .device
         .id
@@ -749,20 +749,53 @@ async fn notify(this: &Phones, command: &moli_runtime::CommandRequest) -> Result
     if !this.gateway.belongs(id) {
         return Err(moli_i18n::tr!("pilotes.phones.hors_maison"));
     }
-    let token = this
-        .gateway
+    this.gateway
         .registry
         .phones()
         .into_iter()
         .find(|p| p.id == id)
         .and_then(|p| p.push_token)
-        .ok_or_else(|| moli_i18n::tr!("pilotes.phones.sans_jeton"))?;
+        .ok_or_else(|| moli_i18n::tr!("pilotes.phones.sans_jeton"))
+}
+
+/// `push`: a notification to this phone (a title line, then the message;
+/// or a single line). `push_alert`: the same, and the app opens by itself.
+/// `wake`: the app says the message aloud until the person stops it; an
+/// empty text stops it from here. `locate`: nothing shown, the app answers
+/// with a fresh report.
+async fn notify(this: &Phones, command: &moli_runtime::CommandRequest) -> Result<(), String> {
+    let (key, value) = (&*command.key, &command.value);
+    if key == "locate" {
+        let token = token_of(this, command)?;
+        return push::locate(&token).await;
+    }
+    let Value::Text(text) = value else {
+        return Err(moli_i18n::tr!("pilotes.phones.du_texte", point = key));
+    };
+    let kind = match key {
+        "push" => push::Kind::Plain,
+        "push_alert" => push::Kind::Alert,
+        "wake" => push::Kind::Wake,
+        _ => return Err(moli_i18n::tr!("pilotes.phones.se_notifie")),
+    };
+    let token = token_of(this, command)?;
     if kind == push::Kind::Wake && text.trim().is_empty() {
         return push::stop_wake(&token).await;
     }
     let (title, body) =
         push::message(text).ok_or_else(|| moli_i18n::tr!("pilotes.phones.message_vide"))?;
     push::send(&token, &title, &body, kind).await
+}
+
+/// Home: the home Wi-Fi says yes; a location far enough says no, and so
+/// does another Wi-Fi with no location (the home's are all listed).
+fn at_home(on_home_wifi: Option<bool>, away_from: Option<bool>) -> Option<bool> {
+    match (on_home_wifi, away_from) {
+        (Some(true), _) => Some(true),
+        (_, Some(away)) => Some(!away),
+        (Some(false), None) => Some(false),
+        (None, None) => None,
+    }
 }
 
 fn apply(this: &Phones, ctx: &DriverCtx, id: &str, r: &Report) {
@@ -806,13 +839,7 @@ fn apply(this: &Phones, ctx: &DriverCtx, id: &str, r: &Report) {
             away_from = Some(d > h.radius + r.accuracy.unwrap_or(0.0).min(200.0));
         }
     }
-    // Home: the home Wi-Fi says yes; a location far enough says no.
-    let at_home = match (on_home_wifi, away_from) {
-        (Some(true), _) => Some(true),
-        (_, Some(away)) => Some(!away),
-        (Some(false) | None, None) => None,
-    };
-    if let Some(h) = at_home {
+    if let Some(h) = at_home(on_home_wifi, away_from) {
         set("home", Value::Bool(h));
     }
 }
@@ -883,6 +910,16 @@ mod tests {
         assert!(g.verify(&house.id, &house.token));
         assert!(g.forget("sam").unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn another_wifi_without_a_position_is_not_home() {
+        assert_eq!(at_home(Some(true), Some(true)), Some(true));
+        assert_eq!(at_home(None, Some(true)), Some(false));
+        assert_eq!(at_home(Some(false), Some(false)), Some(true));
+        // On a café's Wi-Fi, the position not given: away.
+        assert_eq!(at_home(Some(false), None), Some(false));
+        assert_eq!(at_home(None, None), None);
     }
 
     #[test]

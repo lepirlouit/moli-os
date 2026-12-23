@@ -13,9 +13,13 @@
 //! driver waits rather than learn it again at each start (as Hue and
 //! Dirigera do).
 //! Whether it is there is asked by a bare TCP connection, which cuts nothing.
+//!
+//! It is also a media player, as Home Assistant's: see [`player`].
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+mod player;
 
 use moli_announce::{Announcements, Announcer, Speaker, Speech};
 use moli_core::{Device, DeviceId};
@@ -155,6 +159,63 @@ fn length(wav: &[u8]) -> Duration {
     }
 }
 
+/// A connection to the speaker, its identity checked (and learned, the
+/// first time).
+async fn open(
+    host: &str,
+    port: u16,
+    identity: &Mutex<Option<String>>,
+) -> anyhow::Result<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static> {
+    let pinned = identity
+        .lock()
+        .map_err(|_| anyhow::anyhow!("poisoned"))?
+        .clone();
+    let (stream, who) = moli_net::cast::connect(host, port, pinned.as_deref()).await?;
+    if pinned.is_none() {
+        tell(host, &who);
+        adopt(identity, &who.fingerprint)?;
+    }
+    Ok(stream)
+}
+
+/// Carries out an order (or only reads the status) away from the driver's
+/// loop: the status comes back on `statuses`, and the order's result on
+/// `done`.
+fn spawn_control(
+    host: String,
+    port: u16,
+    identity: Arc<Mutex<Option<String>>>,
+    order: Option<moli_net::cast::Order>,
+    statuses: tokio::sync::mpsc::Sender<moli_net::cast::Status>,
+    done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+) {
+    tokio::spawn(async move {
+        let result = async {
+            let stream = open(&host, port, &identity).await?;
+            moli_net::cast::control_on(stream, order.as_ref(), player::LIMIT).await
+        }
+        .await;
+        let reply = match result {
+            Ok(status) => {
+                let _ = statuses.send(status).await;
+                Ok(())
+            }
+            Err(e) => {
+                if order.is_some() {
+                    tracing::warn!(host, error = %format!("{e:#}"), "cast order failed");
+                }
+                Err(moli_i18n::tr!(
+                    "pilotes.cast.ordre_rate",
+                    erreur = format!("{e:#}")
+                ))
+            }
+        };
+        if let Some(done) = done {
+            let _ = done.send(reply);
+        }
+    });
+}
+
 /// Pins `seen` unless an identity is already pinned; an identity other than
 /// the one pinned is refused (never replaced in silence).
 fn adopt(identity: &Mutex<Option<String>>, seen: &str) -> anyhow::Result<()> {
@@ -217,6 +278,18 @@ async fn run(config: &Config, ctx: &mut DriverCtx) -> anyhow::Result<()> {
     }
     keep_identity(ctx, &identity, &mut stored).await;
     let mut online = None;
+    let (statuses_tx, mut statuses) = tokio::sync::mpsc::channel(8);
+    let control = |order, done| {
+        spawn_control(
+            host.to_owned(),
+            config.port,
+            Arc::clone(&identity),
+            order,
+            statuses_tx.clone(),
+            done,
+        );
+    };
+    control(None, None);
     ctx.ready();
     let mut tick = tokio::time::interval(REACH_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -224,9 +297,19 @@ async fn run(config: &Config, ctx: &mut DriverCtx) -> anyhow::Result<()> {
         tokio::select! {
             said = announcements.speaking_changed() => {
                 Announcements::show_speaking(ctx, &id, said);
+                // An announcement stops what played: said again once over.
+                control(None, None);
             }
+            Some(status) = statuses.recv() => player::show(ctx, &id, &status),
             command = ctx.next_command() => {
                 let Some(command) = command else { return Ok(()) };
+                let command = match player::order(&command.key, &command.value) {
+                    Some(order) => {
+                        answer(command, order, |o, d| control(Some(o), Some(d)));
+                        continue;
+                    }
+                    None => command,
+                };
                 let result = announcements.command(ctx, &id, &command).unwrap_or_else(|| {
                     Err(moli_i18n::tr!("pilotes.cast.ne_se_regle_pas", point = &*command.key))
                 });
@@ -239,10 +322,40 @@ async fn run(config: &Config, ctx: &mut DriverCtx) -> anyhow::Result<()> {
                     online = Some(up);
                     ctx.set_availability(&id, up);
                 }
+                if up {
+                    control(None, None);
+                }
                 keep_identity(ctx, &identity, &mut stored).await;
             }
         }
     }
+}
+
+/// A player's order carried out, its answer given within the hub's wait
+/// (5 s). A radio may take longer to start: taken, and whether it plays is
+/// told by `media_state` (and the log).
+fn answer(
+    command: moli_runtime::CommandRequest,
+    order: Result<moli_net::cast::Order, String>,
+    control: impl FnOnce(moli_net::cast::Order, tokio::sync::oneshot::Sender<Result<(), String>>),
+) {
+    let order = match order {
+        Err(e) => return command.reply(Err(e)),
+        Ok(order) => order,
+    };
+    let loads = matches!(order, moli_net::cast::Order::Load { .. });
+    let (done, result) = tokio::sync::oneshot::channel();
+    control(order, done);
+    tokio::spawn(async move {
+        match tokio::time::timeout(Duration::from_secs(4), result).await {
+            Ok(Ok(r)) => command.reply(r),
+            Ok(Err(_)) => {
+                command.reply(Err(moli_i18n::tr!("pilotes.cast.ordre_rate", erreur = "?")));
+            }
+            Err(_) if loads => command.reply(Ok(())),
+            Err(_) => command.reply_outcome_unknown(),
+        }
+    });
 }
 
 /// Says in the log who answered: the identity pinned and how long it and
@@ -302,7 +415,11 @@ fn device(ctx: &DriverCtx, id: &DeviceId, host: &str, announcements: &Announceme
         description: None,
         native_room: None,
         members: Vec::new(),
-        points: announcements.points(),
+        points: announcements
+            .points()
+            .into_iter()
+            .chain(player::points())
+            .collect(),
     }
 }
 

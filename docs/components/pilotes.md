@@ -1359,10 +1359,13 @@ host = "192.168.1.x"
   un vrai `Hub`, le volume lu au démarrage puis écrit, une rafale de volumes, et le refus au
   démarrage, par le TXT ou par la session.
 
-## `cast` : annonces sur une enceinte Google Cast (`crates/moli-cast`)
+## `cast` : enceinte Google Cast, annonces et lecteur (`crates/moli-cast`)
 
-- **Couvre** : une enceinte Google Cast par instance (Google Home, Nest Mini, Nest Audio), pour
-  des **annonces** seulement (pas de musique, pas de groupe d'enceintes).
+- **Couvre** : une enceinte Google Cast par instance (Google Home, Nest Mini, Nest Audio) : des
+  **annonces**, et un **lecteur** comme le `media_player` de l'intégration `cast` de Home
+  Assistant (ce qui joue, volume, muet, lecture / pause / arrêt, jouer une adresse : une radio,
+  un fichier). Pas de groupe d'enceintes, pas de file d'attente (suivant, précédent), pas de
+  navigation dans les médias.
 - **Protocole** : Google Cast v2, dans `moli-net::cast` (le même cadre que `androidtv`) : TLS
   sur **8009**, des trames de 4 octets de longueur puis une enveloppe protobuf autour de JSON.
   ⚠️ L'enceinte **régénère son certificat TLS** (au plus tard chaque jour, à chaque
@@ -1406,6 +1409,18 @@ quiet_when = "maison:ne_pas_deranger/on"   # facultatif
   gardée au premier contact.
 - **Points** : ceux de `moli-announce`, comme pour le Sonos et l'AirPlay (`announce`,
   `announce_volume`, `quiet`, `quiet_until`, `speaking` dès que l'enceinte passe à `PLAYING`).
+  Le lecteur, avec les noms de la télé Android : `media_app` (l'appli qui tourne, vide sur
+  l'écran de veille), `media_state` (`playing`, `paused`, `buffering`, `idle`), `media_title`,
+  `media_subtitle` (artiste ou album), `media_image`, `volume` ✎ (0–100 %), `muted` ✎,
+  `media_control` ✎ (`play`, `pause`, `stop` : ce qui joue s'arrête, l'appli reste ; `off` :
+  l'appli s'arrête), `play_url` ✎ : une adresse `http(s)://` (2 000 caractères au plus), ou
+  `{"url": …, "title": …, "type": …}` (le `media_content_id` et le `media_content_type` de
+  Home Assistant ; sans type, il est déduit de l'extension : `.aac` et sans extension = flux en
+  direct, `audio/mpeg` par défaut), jouée par le *Default Media Receiver*. Chaque ordre ouvre sa
+  propre connexion puis la lâche : ce qui joue continue. L'état est relu toutes les 30 s, après
+  chaque ordre et après chaque annonce. Un ordre répond en 5 s au plus : une radio plus lente à
+  démarrer est acceptée, et `media_state` (avec le journal, `cast order failed`) dit si elle
+  joue.
 - **Pièges** : ⚠️ **ce que l'enceinte jouait s'arrête** (radio, musique castée depuis un
   téléphone) : le *Default Media Receiver* prend sa place, comme avec Home Assistant. La
   présence est testée par une simple connexion TCP, qui ne coupe rien. Une annonce qui n'est

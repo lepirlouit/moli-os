@@ -482,6 +482,384 @@ async fn played<W: AsyncWrite + Unpin>(
     }
 }
 
+/// What a Cast device shows, as Home Assistant's `media_player` does: its
+/// volume, the app that runs, what it plays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    /// 0–1, when the device says it.
+    pub volume: Option<f64>,
+    pub muted: Option<bool>,
+    /// The app's name (« Default Media Receiver », « Spotify »); `None`:
+    /// nothing runs (the idle screen).
+    pub app: Option<String>,
+    /// `playing`, `paused`, `buffering`, `idle`; `None` without an app that
+    /// plays media.
+    pub state: Option<String>,
+    pub title: Option<String>,
+    /// Artist, album or subtitle.
+    pub subtitle: Option<String>,
+    /// A picture of what plays (an URL).
+    pub image: Option<String>,
+}
+
+/// An order to a Cast device, as Home Assistant's `media_player` services.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Order {
+    /// 0–1.
+    Volume(f64),
+    Mute(bool),
+    Play,
+    Pause,
+    /// What plays stops; the app stays.
+    Stop,
+    /// The app stops (the device back to its idle screen).
+    Off,
+    /// Plays an URL in the Default Media Receiver (what played stops).
+    Load {
+        url: String,
+        content_type: String,
+        title: Option<String>,
+        /// A live stream (a radio) rather than a file.
+        live: bool,
+    },
+}
+
+/// Carries out `order` (if any) on a connection [`connect`] opened, then
+/// says what the device shows, within `limit`. The connection is dropped
+/// afterwards: what plays goes on.
+///
+/// # Errors
+/// The device refused, did not answer in time, or there was nothing to
+/// play, pause or stop.
+pub async fn control_on<S: AsyncRead + AsyncWrite + Send + 'static>(
+    stream: S,
+    order: Option<&Order>,
+    limit: Duration,
+) -> anyhow::Result<Status> {
+    let (mut line, reader) = open(stream);
+    let result = tokio::time::timeout(limit, control(&mut line, order))
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("the Cast device did not answer in time")));
+    reader.abort();
+    result
+}
+
+fn open<S: AsyncRead + AsyncWrite + Send + 'static>(
+    stream: S,
+) -> (Line<tokio::io::WriteHalf<S>>, tokio::task::JoinHandle<()>) {
+    let (mut read, write) = tokio::io::split(stream);
+    let (frames_tx, frames) = mpsc::channel::<Vec<u8>>(16);
+    let reader = tokio::spawn(async move {
+        while let Ok(frame) = read_frame(&mut read).await {
+            if frames_tx.send(frame).await.is_err() {
+                return;
+            }
+        }
+    });
+    (
+        Line {
+            write,
+            frames,
+            request: 0,
+        },
+        reader,
+    )
+}
+
+/// The app that runs, when not the idle screen.
+fn running_app(receiver: &Json) -> Option<&Json> {
+    receiver["applications"]
+        .as_array()?
+        .iter()
+        .find(|a| a["isIdleScreen"] != Json::Bool(true))
+}
+
+/// Whether an app speaks the media channel.
+fn plays_media(app: &Json) -> bool {
+    app["namespaces"]
+        .as_array()
+        .is_some_and(|n| n.iter().any(|x| x["name"] == NS_MEDIA))
+}
+
+async fn control<W: AsyncWrite + Unpin>(
+    line: &mut Line<W>,
+    order: Option<&Order>,
+) -> anyhow::Result<Status> {
+    line.send(RECEIVER, NS_CONNECTION, json!({ "type": "CONNECT" }))
+        .await?;
+    let asked = line
+        .send(RECEIVER, NS_RECEIVER, json!({ "type": "GET_STATUS" }))
+        .await?;
+    let mut receiver = receiver_status(line, Some(asked)).await?;
+    match order {
+        None => {}
+        Some(Order::Volume(level)) => {
+            let asked = line
+                .send(
+                    RECEIVER,
+                    NS_RECEIVER,
+                    json!({ "type": "SET_VOLUME", "volume": { "level": level.clamp(0.0, 1.0) } }),
+                )
+                .await?;
+            receiver = receiver_status(line, Some(asked)).await?;
+        }
+        Some(Order::Mute(on)) => {
+            let asked = line
+                .send(
+                    RECEIVER,
+                    NS_RECEIVER,
+                    json!({ "type": "SET_VOLUME", "volume": { "muted": on } }),
+                )
+                .await?;
+            receiver = receiver_status(line, Some(asked)).await?;
+        }
+        Some(Order::Off) => {
+            if let Some(session) = running_app(&receiver).and_then(|a| a["sessionId"].as_str()) {
+                let asked = line
+                    .send(
+                        RECEIVER,
+                        NS_RECEIVER,
+                        json!({ "type": "STOP", "sessionId": session }),
+                    )
+                    .await?;
+                receiver = receiver_status(line, Some(asked)).await?;
+            }
+        }
+        Some(Order::Load {
+            url,
+            content_type,
+            title,
+            live,
+        }) => {
+            let media = load(line, url, content_type, title.as_deref(), *live).await?;
+            let asked = line
+                .send(RECEIVER, NS_RECEIVER, json!({ "type": "GET_STATUS" }))
+                .await?;
+            receiver = receiver_status(line, Some(asked)).await?;
+            return Ok(status(&receiver, Some(&media)));
+        }
+        Some(order @ (Order::Play | Order::Pause | Order::Stop)) => {
+            let media = transport_order(line, &receiver, order).await?;
+            return Ok(status(&receiver, media.as_ref()));
+        }
+    }
+    let media = match running_app(&receiver).filter(|a| plays_media(a)) {
+        Some(app) => {
+            let transport = app["transportId"]
+                .as_str()
+                .context("no transport")?
+                .to_owned();
+            line.send(&transport, NS_CONNECTION, json!({ "type": "CONNECT" }))
+                .await?;
+            Some(media_status(line, &transport).await?)
+        }
+        None => None,
+    };
+    Ok(status(&receiver, media.as_ref()))
+}
+
+/// Plays an URL in the Default Media Receiver: the media once it plays.
+async fn load<W: AsyncWrite + Unpin>(
+    line: &mut Line<W>,
+    url: &str,
+    content_type: &str,
+    title: Option<&str>,
+    stream_live: bool,
+) -> anyhow::Result<Json> {
+    line.send(
+        RECEIVER,
+        NS_RECEIVER,
+        json!({ "type": "LAUNCH", "appId": DEFAULT_MEDIA_RECEIVER }),
+    )
+    .await?;
+    let (transport, _) = launched(line).await?;
+    line.send(&transport, NS_CONNECTION, json!({ "type": "CONNECT" }))
+        .await?;
+    let mut metadata = json!({ "metadataType": 0 });
+    if let Some(title) = title {
+        metadata["title"] = json!(title);
+    }
+    line.send(
+        &transport,
+        NS_MEDIA,
+        json!({
+            "type": "LOAD",
+            "autoplay": true,
+            "media": {
+                "contentId": url,
+                "contentType": content_type,
+                "streamType": if stream_live { "LIVE" } else { "BUFFERED" },
+                "metadata": metadata,
+            },
+        }),
+    )
+    .await?;
+    loaded(line, &transport).await
+}
+
+/// Play, pause or stop what the running app plays: its media after.
+async fn transport_order<W: AsyncWrite + Unpin>(
+    line: &mut Line<W>,
+    receiver: &Json,
+    order: &Order,
+) -> anyhow::Result<Option<Json>> {
+    let app = running_app(receiver)
+        .filter(|a| plays_media(a))
+        .context("nothing plays on the Cast device")?;
+    let transport = app["transportId"]
+        .as_str()
+        .context("no transport")?
+        .to_owned();
+    line.send(&transport, NS_CONNECTION, json!({ "type": "CONNECT" }))
+        .await?;
+    let media = media_status(line, &transport).await?;
+    let session = media["mediaSessionId"]
+        .as_u64()
+        .context("nothing plays on the Cast device")?;
+    let kind = match order {
+        Order::Play => "PLAY",
+        Order::Pause => "PAUSE",
+        _ => "STOP",
+    };
+    line.send(
+        &transport,
+        NS_MEDIA,
+        json!({ "type": kind, "mediaSessionId": session }),
+    )
+    .await?;
+    next_media(line).await
+}
+
+/// The app's media status, asked (`Null` when nothing is loaded).
+async fn media_status<W: AsyncWrite + Unpin>(
+    line: &mut Line<W>,
+    transport: &str,
+) -> anyhow::Result<Json> {
+    line.send(transport, NS_MEDIA, json!({ "type": "GET_STATUS" }))
+        .await?;
+    Ok(next_media(line).await?.unwrap_or(Json::Null))
+}
+
+/// The next media status: its first media (`None`: nothing loaded).
+async fn next_media<W: AsyncWrite + Unpin>(line: &mut Line<W>) -> anyhow::Result<Option<Json>> {
+    loop {
+        let (_, namespace, body) = line.next().await?;
+        if namespace != NS_MEDIA {
+            continue;
+        }
+        match body["type"].as_str() {
+            Some("MEDIA_STATUS") => {
+                return Ok(body["status"].as_array().and_then(|s| s.first()).cloned());
+            }
+            Some("INVALID_REQUEST" | "INVALID_PLAYER_STATE") => {
+                bail!(
+                    "the Cast device refused: {}",
+                    body["reason"].as_str().unwrap_or("?")
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// After a LOAD: the media once it plays (or buffers), or why not.
+async fn loaded<W: AsyncWrite + Unpin>(
+    line: &mut Line<W>,
+    transport: &str,
+) -> anyhow::Result<Json> {
+    loop {
+        let (source, namespace, body) = line.next().await?;
+        if namespace == NS_CONNECTION && source == transport && body["type"] == "CLOSE" {
+            bail!("the Cast device closed the app");
+        }
+        if namespace != NS_MEDIA {
+            continue;
+        }
+        match body["type"].as_str() {
+            Some("LOAD_FAILED" | "LOAD_CANCELLED" | "INVALID_REQUEST" | "INVALID_PLAYER_STATE") => {
+                bail!(
+                    "the Cast device did not play it ({})",
+                    body["type"].as_str().unwrap_or("?")
+                );
+            }
+            Some("MEDIA_STATUS") => {
+                if let Some(media) = body["status"].as_array().and_then(|s| s.first())
+                    && matches!(media["playerState"].as_str(), Some("PLAYING" | "BUFFERING"))
+                {
+                    return Ok(media.clone());
+                }
+                if let Some(media) = body["status"].as_array().and_then(|s| s.first())
+                    && media["playerState"] == "IDLE"
+                    && let Some(reason) = media["idleReason"].as_str()
+                {
+                    bail!("the Cast device did not play it ({reason})");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn text(v: &Json) -> Option<String> {
+    v.as_str().filter(|t| !t.is_empty()).map(str::to_owned)
+}
+
+/// The receiver's and the media's status, as one.
+fn status(receiver: &Json, media: Option<&Json>) -> Status {
+    let app = running_app(receiver);
+    let meta = media.map(|m| &m["media"]["metadata"]);
+    let state = media
+        .and_then(|m| m["playerState"].as_str())
+        .map(|s| match s {
+            "PLAYING" => "playing",
+            "PAUSED" => "paused",
+            "BUFFERING" => "buffering",
+            _ => "idle",
+        });
+    Status {
+        volume: receiver["volume"]["level"].as_f64(),
+        muted: receiver["volume"]["muted"].as_bool(),
+        app: app.and_then(|a| text(&a["displayName"])),
+        state: app
+            .filter(|a| plays_media(a))
+            .map(|_| state.unwrap_or("idle").to_owned()),
+        title: meta.and_then(|m| text(&m["title"])),
+        subtitle: meta.and_then(|m| {
+            text(&m["artist"])
+                .or_else(|| text(&m["albumName"]))
+                .or_else(|| text(&m["subtitle"]))
+                .or_else(|| text(&m["seriesTitle"]))
+        }),
+        image: meta.and_then(|m| text(&m["images"][0]["url"])),
+    }
+}
+
+/// A sound's type from its address (`audio/mpeg`, most radios', when it
+/// does not say), and whether it is a live stream rather than a file.
+#[must_use]
+pub fn media_type(url: &str) -> (&'static str, bool) {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    let ext = path
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, e)| e.to_owned());
+    match ext.as_deref() {
+        Some("aac") => ("audio/aac", true),
+        Some("m3u8") => ("application/x-mpegurl", true),
+        Some("mp3") => ("audio/mpeg", false),
+        Some("ogg" | "oga" | "opus") => ("audio/ogg", false),
+        Some("flac") => ("audio/flac", false),
+        Some("wav") => ("audio/wav", false),
+        Some("m4a" | "mp4") => ("audio/mp4", false),
+        _ => ("audio/mpeg", true),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +926,88 @@ mod tests {
         // Another TLS certificate than the one signed; another identity.
         assert!(check_answer(&answer, None, b"nonce:", b"tls-after").is_err());
         assert!(check_answer(&answer, Some(&"0".repeat(64)), b"nonce:", b"tls-before").is_err());
+    }
+
+    #[test]
+    fn a_sound_s_type_comes_from_its_address() {
+        assert_eq!(
+            media_type("https://x.example/qmusic.aac"),
+            ("audio/aac", true)
+        );
+        assert_eq!(
+            media_type("https://x.example/a/song.MP3?t=1"),
+            ("audio/mpeg", false)
+        );
+        assert_eq!(media_type("https://x.example/live"), ("audio/mpeg", true));
+        assert_eq!(
+            media_type("https://x.example/v1.2/stream"),
+            ("audio/mpeg", true)
+        );
+        assert_eq!(
+            media_type("https://x.example/l.m3u8"),
+            ("application/x-mpegurl", true)
+        );
+    }
+
+    #[test]
+    fn a_status_reads_like_home_assistant_s() {
+        let receiver = json!({
+            "volume": { "level": 0.25, "muted": false },
+            "applications": [{ "appId": "CC1AD845", "displayName": "Default Media Receiver",
+                "isIdleScreen": false, "transportId": "t", "sessionId": "s",
+                "namespaces": [{ "name": NS_MEDIA }] }] });
+        let media = json!({ "mediaSessionId": 1, "playerState": "PAUSED",
+            "media": { "metadata": { "title": "Qmusic", "artist": "DJ",
+                "images": [{ "url": "https://x.example/i.png" }] } } });
+        let s = status(&receiver, Some(&media));
+        assert_eq!(s.volume, Some(0.25));
+        assert_eq!(s.muted, Some(false));
+        assert_eq!(s.app.as_deref(), Some("Default Media Receiver"));
+        assert_eq!(s.state.as_deref(), Some("paused"));
+        assert_eq!(s.title.as_deref(), Some("Qmusic"));
+        assert_eq!(s.subtitle.as_deref(), Some("DJ"));
+        assert_eq!(s.image.as_deref(), Some("https://x.example/i.png"));
+        // The app runs, nothing loaded: idle. The idle screen: no app at all.
+        assert_eq!(status(&receiver, None).state.as_deref(), Some("idle"));
+        let backdrop = json!({ "volume": { "level": 0.5 },
+            "applications": [{ "appId": "E8C28D3C", "displayName": "Backdrop", "isIdleScreen": true }] });
+        let s = status(&backdrop, None);
+        assert_eq!((s.app, s.state), (None, None));
+    }
+
+    #[tokio::test]
+    async fn an_order_is_carried_out_and_the_status_follows() {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let device = tokio::spawn(async move {
+            let (mut read, mut write) = tokio::io::split(theirs);
+            let mut volume = 0.5;
+            loop {
+                let Ok(frame) = read_frame(&mut read).await else {
+                    return volume;
+                };
+                let Some((_, namespace, body)) = envelope(&frame) else {
+                    continue;
+                };
+                if namespace != NS_RECEIVER {
+                    continue;
+                }
+                if body["type"] == "SET_VOLUME" {
+                    volume = body["volume"]["level"].as_f64().unwrap();
+                }
+                if matches!(body["type"].as_str(), Some("GET_STATUS" | "SET_VOLUME")) {
+                    let answer = json!({ "type": "RECEIVER_STATUS", "requestId": body["requestId"],
+                        "status": { "volume": { "level": volume, "muted": false }, "applications": [] } });
+                    send(&mut write, RECEIVER, NS_RECEIVER, &answer)
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let s = control_on(ours, Some(&Order::Volume(0.3)), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!((s.volume, s.app, s.state), (Some(0.3), None, None));
+        assert!((device.await.unwrap() - 0.3).abs() < 1e-9);
     }
 
     #[tokio::test]

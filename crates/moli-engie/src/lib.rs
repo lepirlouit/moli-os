@@ -471,6 +471,8 @@ struct Known {
     /// The day-ahead market's hourly prices.
     epex: Vec<(Timestamp, f64)>,
     told_payouts: bool,
+    /// The readings already said to be missing (a 404), by name.
+    told_missing: std::collections::HashSet<String>,
 }
 
 /// Whether an answer's `items` is empty (or absent).

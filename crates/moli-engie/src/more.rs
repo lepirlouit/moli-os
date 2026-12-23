@@ -215,7 +215,12 @@ pub(crate) async fn contract(
 
     let get = async |api: &mut Api, known: &mut Known, path: String| {
         let r = api.get(ctx, &path, auth::APP_AGENT).await;
-        tolerate(ctx, &mut known.last_error, r).map(Option::flatten)
+        let r = tolerate(ctx, &mut known.last_error, r)?;
+        if matches!(r, Some(None)) && known.told_missing.insert(reading(&path)) {
+            // A 404: not offered to this account (said once, by its name).
+            tracing::info!(instance = %ctx.instance(), reading = reading(&path), "engie: not offered to this account");
+        }
+        Ok::<_, Failure>(r.flatten())
     };
 
     // Happy hours.
@@ -350,6 +355,18 @@ pub(crate) async fn contract(
     }
     known.contracts.insert(ban.to_owned(), state);
     Ok(keys)
+}
+
+/// A reading's name in a log: its path's last segment without a digit
+/// (never an account number).
+fn reading(path: &str) -> String {
+    path.split('?')
+        .next()
+        .unwrap_or_default()
+        .split('/')
+        .rfind(|s| !s.is_empty() && !s.chars().any(|c| c.is_ascii_digit()))
+        .unwrap_or("?")
+        .to_owned()
 }
 
 /// The indexes last read, once the device has their points.
@@ -594,4 +611,29 @@ pub(crate) fn contract_of<'a>(known: &'a Known, ctx: &DriverCtx, id: &DeviceId) 
         .iter()
         .find(|a| ctx.device_id(&format!("contract-{}", a.number)) == *id)
         .map(|a| a.number.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_is_named_without_its_numbers() {
+        assert_eq!(
+            reading("/engie/ms/x/v1/business-agreements/0022/happy-hour-event"),
+            "happy-hour-event"
+        );
+        assert_eq!(
+            reading("/engie/ms/x/v1/business-agreements/0022/month-report/2026-12"),
+            "month-report"
+        );
+        assert_eq!(
+            reading("/engie/ms/x/v2/business-agreements/0022/usage-details?startDate=2026-12-01"),
+            "usage-details"
+        );
+        assert_eq!(
+            reading("/engie/ms/x/v1/business-agreements/0022/solar-surplus/5414_ID1/forecasts"),
+            "forecasts"
+        );
+    }
 }

@@ -8,6 +8,9 @@
 //! - **Vehicle** (ENGIE smart charging): its battery and charge state, the
 //!   current session's departure, target and « charge now » (writable), and
 //!   what smart charging earned: the last session, this month, in all.
+//! - The rest of what the app shows (happy hours, usage, solar surplus
+//!   forecast, tariff period, indexes, EPEX prices, payouts, weekly
+//!   departures): see [`more`].
 //!
 //! The account is connected once from the dashboard (see [`auth`]); ENGIE
 //! ends the session when the same account signs in elsewhere (the app,
@@ -16,6 +19,7 @@
 mod auth;
 mod encode;
 mod model;
+mod more;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -196,7 +200,10 @@ fn account_device(ctx: &DriverCtx, id: &DeviceId) -> Device {
                 false,
                 Some("€"),
             ),
-        ],
+        ]
+        .into_iter()
+        .chain(more::account_points())
+        .collect(),
     }
 }
 
@@ -457,6 +464,18 @@ struct Known {
     /// (lowercase), and when they were read, for which month.
     history: HashMap<String, model::Rewards>,
     history_at: Option<(tokio::time::Instant, Timestamp)>,
+    /// Contract → its tariff, happy hours and delivery point.
+    contracts: HashMap<String, more::ContractState>,
+    /// Contract → the meter's indexes last read.
+    indexes: HashMap<String, Vec<(String, f64)>>,
+    /// The day-ahead market's hourly prices.
+    epex: Vec<(Timestamp, f64)>,
+    told_payouts: bool,
+}
+
+/// Whether an answer's `items` is empty (or absent).
+fn items_empty(json: &Json) -> bool {
+    json["items"].as_array().is_none_or(Vec::is_empty)
 }
 
 /// A JSON answer's shape, for a log: keys and list lengths, never a value.
@@ -606,15 +625,18 @@ async fn slow(
             .map(|j| model::peaks(&j, day));
 
         let id = ctx.device_id(&format!("contract-{ban}"));
-        let keys: Vec<String> = prices.iter().map(|p| p.key.clone()).collect();
-        if prices_json.is_some() && known.price_keys.get(ban) != Some(&keys) {
+        // The meter's indexes name points of their own: read before the device.
+        let index_keys = more::contract(ctx, tz, api, known, ban, &id, today).await?;
+        let read = prices_json
+            .is_some()
+            .then(|| prices.iter().map(|p| p.key.clone()).collect());
+        let keys = device_keys(known.price_keys.get(ban), read, index_keys);
+        if known.price_keys.get(ban) != Some(&keys) {
             ctx.upsert_device(contract_device(ctx, &id, &agreement, &keys));
             known.price_keys.insert(ban.clone(), keys);
-        } else if !known.price_keys.contains_key(ban) {
-            ctx.upsert_device(contract_device(ctx, &id, &agreement, &[]));
-            known.price_keys.insert(ban.clone(), Vec::new());
         }
         ctx.set_availability(&id, true);
+        more::publish_indexes(ctx, known, ban, &id);
         for p in &prices {
             set_number(ctx, &id, &p.key, Some(p.value));
         }
@@ -654,6 +676,7 @@ async fn slow(
             set_number(ctx, &account, "reward_payout_threshold", threshold);
         }
     }
+    more::rest(ctx, tz, api, known, today).await?;
     rewards(ctx, tz, api, known).await
 }
 
@@ -771,15 +794,44 @@ fn price_label(key: &str) -> String {
     }
 }
 
+/// A contract device's own keys: its prices (as just read, else as before),
+/// then its meter's indexes (`index:offtake_peak`; as just read, else as
+/// before).
+fn device_keys(
+    before: Option<&Vec<String>>,
+    prices: Option<Vec<String>>,
+    indexes: Option<Vec<String>>,
+) -> Vec<String> {
+    let before = before.map(Vec::as_slice).unwrap_or_default();
+    let mut keys = prices.unwrap_or_else(|| {
+        before
+            .iter()
+            .filter(|k| !k.starts_with("index:"))
+            .cloned()
+            .collect()
+    });
+    match indexes {
+        Some(i) => keys.extend(i.into_iter().map(|k| format!("index:{k}"))),
+        None => keys.extend(before.iter().filter(|k| k.starts_with("index:")).cloned()),
+    }
+    keys
+}
+
+/// `keys`: the prices', then the meter's indexes (`index:offtake_peak`).
 fn contract_device(
     ctx: &DriverCtx,
     id: &DeviceId,
     agreement: &model::Agreement,
-    price_keys: &[String],
+    keys: &[String],
 ) -> Device {
-    let mut points: Vec<PointSpec> = price_keys
+    let mut points: Vec<PointSpec> = keys
         .iter()
+        .filter(|k| !k.starts_with("index:"))
         .map(|k| point(k, &price_label(k), number(), false, Some("€/kWh")))
+        .collect();
+    let index_keys: Vec<String> = keys
+        .iter()
+        .filter_map(|k| k.strip_prefix("index:").map(str::to_owned))
         .collect();
     points.extend([
         point(
@@ -811,6 +863,7 @@ fn contract_device(
             Some("kW"),
         ),
     ]);
+    points.extend(more::contract_points(&index_keys));
     Device {
         id: id.clone(),
         instance: ctx.instance().clone(),
@@ -949,7 +1002,10 @@ fn vehicle_device(ctx: &DriverCtx, id: &DeviceId, v: &model::Vehicle) -> Device 
                 false,
                 Some("€"),
             ),
-        ],
+        ]
+        .into_iter()
+        .chain(more::vehicle_points())
+        .collect(),
     }
 }
 
@@ -1042,7 +1098,12 @@ async fn fast(
     // The rewards of a vehicle seen for the first time: at once, not in an hour.
     if first_sight {
         rewards(ctx, tz, api, known).await?;
+        for (vehicle, id) in known.vehicles.clone() {
+            more::vehicle(ctx, api, known, vehicle, &id).await?;
+        }
     }
+    more::now(ctx, tz, known);
+    more::epex_now(ctx, tz, known, &ctx.device_id("account"));
     Ok(())
 }
 
@@ -1123,6 +1184,17 @@ async fn order(
     known: &Known,
     command: &CommandRequest,
 ) -> Result<Result<(), String>, Failure> {
+    if let Some(ban) = more::contract_of(known, ctx, &command.device.id) {
+        return match (&*command.key, &command.value) {
+            ("happy_hours", Value::Bool(on)) => {
+                more::happy_hours(ctx, api, ban, &command.device.id, *on).await
+            }
+            (key, _) => Ok(Err(moli_i18n::tr!(
+                "pilotes.engie.lecture_seule",
+                point = key
+            ))),
+        };
+    }
     let Some(vehicle) = known
         .vehicles
         .iter()
@@ -1181,6 +1253,25 @@ async fn order(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contract_keeps_what_it_could_not_read_again() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        let before = s(&["electricity_offtake_peak", "index:offtake_peak"]);
+        assert_eq!(
+            device_keys(Some(&before), None, None),
+            before,
+            "nothing read: as before"
+        );
+        assert_eq!(
+            device_keys(Some(&before), Some(s(&["gas_offtake"])), Some(s(&["gas"]))),
+            s(&["gas_offtake", "index:gas"])
+        );
+        assert_eq!(
+            device_keys(None, Some(s(&["gas_offtake"])), None),
+            s(&["gas_offtake"])
+        );
+    }
 
     fn brussels() -> TimeZone {
         TimeZone::get("Europe/Brussels").unwrap()

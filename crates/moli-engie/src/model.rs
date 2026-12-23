@@ -354,6 +354,354 @@ pub fn reward_balance(json: &Json) -> (Option<f64>, Option<f64>) {
     )
 }
 
+/// The smart-charging settings of a vehicle (not of one session): the
+/// departure of each weekday, the battery kept in reserve, whether smart
+/// and solar charging are on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VehicleSettings {
+    /// Monday first: `07:00`.
+    pub departures: [Option<String>; 7],
+    pub reserve: Option<f64>,
+    pub target: Option<f64>,
+    pub smart: Option<bool>,
+    pub solar: Option<bool>,
+}
+
+pub const WEEKDAYS: [&str; 7] = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
+/// `GET …/ev/customer/v2/vehicles/{id}/charge-settings`.
+#[must_use]
+pub fn vehicle_settings(json: &Json) -> VehicleSettings {
+    let days = &json["departureTimes"]["currentValue"];
+    VehicleSettings {
+        departures: WEEKDAYS.map(|d| {
+            text(&days[d])
+                .filter(|t| t.len() >= 5 && t.as_bytes()[2] == b':')
+                .map(|t| t[..5].to_owned())
+        }),
+        reserve: number(&json["batteryReserve"]["currentValue"]),
+        target: number(&json["targetBatteryLevel"]["currentValue"]),
+        smart: json["smartChargingEnabled"].as_bool(),
+        solar: json["solarChargingEnabled"].as_bool(),
+    }
+}
+
+/// One month of charging, all vehicles of the account together.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChargingMonth {
+    pub sessions: f64,
+    pub kwh: f64,
+    /// Charged at home under smart charging (the rest: public chargers).
+    pub managed_kwh: f64,
+    pub cost: f64,
+    pub reward: f64,
+}
+
+/// `GET …/ev/customer/v1/customer-accounts/{can}/charging-sessions-summary`:
+/// the month that starts on `first`.
+#[must_use]
+pub fn charging_month(json: &Json, first: Date) -> Option<ChargingMonth> {
+    let m = items(&json["items"]).find(|i| date(&i["start"]) == Some(first))?;
+    Some(ChargingMonth {
+        sessions: number(&m["sessionCount"]).unwrap_or(0.0),
+        kwh: number(&m["totalConsumptionKwh"]).unwrap_or(0.0),
+        managed_kwh: number(&m["managedConsumptionKwh"]).unwrap_or(0.0),
+        cost: number(&m["cost"]).unwrap_or(0.0),
+        reward: number(&m["reward"]).unwrap_or(0.0),
+    })
+}
+
+/// A happy hour: from, to.
+pub type Window = (Timestamp, Timestamp);
+
+/// `GET …/happy-hour-event`: today's and tomorrow's windows (an empty
+/// answer: none announced).
+#[must_use]
+pub fn happy_hours(json: &Json) -> (Option<Window>, Option<Window>) {
+    let window = |w: &Json| Some((time(&w["startTime"])?, time(&w["endTime"])?));
+    (window(&json["today"]), window(&json["tomorrow"]))
+}
+
+/// `GET …/happy-hour-service`: whether the service runs (`ACTIVE`).
+#[must_use]
+pub fn happy_hour_active(json: &Json) -> Option<bool> {
+    text(&json["status"]).map(|s| s.eq_ignore_ascii_case("ACTIVE"))
+}
+
+/// `GET …/happy-hour-eligibility`: whether it may be activated.
+#[must_use]
+pub fn happy_hour_eligible(json: &Json) -> Option<bool> {
+    json["eligible"].as_bool()
+}
+
+/// This month's happy hours: what was used in them, how many there were,
+/// what they earned.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HappyMonth {
+    pub kwh: Option<f64>,
+    pub hours: Option<f64>,
+    pub reward: Option<f64>,
+}
+
+/// `GET …/month-report/{yyyy-mm}`.
+#[must_use]
+pub fn happy_month(json: &Json) -> HappyMonth {
+    let h = &json["month"]["happyHour"];
+    HappyMonth {
+        kwh: number(&h["consumptionKWh"]),
+        hours: number(&h["numberOfEligibleHappyHours"]),
+        reward: number(&h["rewardEuros"]),
+    }
+}
+
+/// What the home took, sent out and paid over some days.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub offtake_kwh: f64,
+    pub injection_kwh: f64,
+    pub gas_kwh: f64,
+    pub cost: f64,
+}
+
+impl Usage {
+    fn add(&mut self, item: &Json) {
+        let e = &item["energy"];
+        self.offtake_kwh += number(&e["electricity"]["offtake"]["kWhSum"]).unwrap_or(0.0);
+        self.injection_kwh += number(&e["electricity"]["injection"]["kWhSum"]).unwrap_or(0.0);
+        self.gas_kwh += number(&e["gas"]["kWh"]).unwrap_or(0.0);
+        self.cost += number(&item["costs"]["gasAndElectricitySum"]).unwrap_or(0.0);
+    }
+}
+
+/// `GET …/usage-details?granularity=DAILY`: the day `day` alone, and the
+/// days from `first` on (the month). A day ENGIE has no data for yet is
+/// not there: `None`.
+#[must_use]
+pub fn usage(json: &Json, day: Date, first: Date) -> (Option<Usage>, Usage) {
+    let (mut one, mut month) = (None, Usage::default());
+    for item in items(&json["items"]) {
+        let Some(start) = date(&item["start"]) else {
+            continue;
+        };
+        if start == day {
+            one.get_or_insert_with(Usage::default).add(item);
+        }
+        if start >= first {
+            month.add(item);
+        }
+    }
+    (one, month)
+}
+
+/// A day's solar surplus, as ENGIE forecasts it for the region: `high`,
+/// `low`, `minimal`… (lowercase, without `_surplus`), and its strongest
+/// stretch's start.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Surplus {
+    pub level: Option<String>,
+    pub best: Option<Timestamp>,
+}
+
+/// `GET …/solar-surplus/{ean}/forecasts`: `day`'s forecast.
+#[must_use]
+pub fn surplus(json: &Json, day: Date) -> Option<Surplus> {
+    let f = items(&json["forecasts"]).find(|f| date(&f["forecastDate"]) == Some(day))?;
+    let level = text(&f["level"]).map(|l| {
+        l.to_ascii_lowercase()
+            .trim_end_matches("_surplus")
+            .to_owned()
+    });
+    let best = items(&f["details"])
+        .filter_map(|d| Some((number(&d["value"])?, time(&d["startTime"])?)))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, t)| t);
+    Some(Surplus { level, best })
+}
+
+/// The electricity delivery point with its suffix (`…_ID1`), what the
+/// forecasts are asked by: the first of the answer's items that has one.
+#[must_use]
+pub fn delivery_point(json: &Json) -> Option<String> {
+    items(&json["items"]).find_map(|i| text(&i["eanWithSuffix"]))
+}
+
+/// One stretch of the supplier's tariff: from, to (minutes of the day; the
+/// end `0` is midnight), and its period (`peak`, `offpeak`, `superoffpeak`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slot {
+    pub from: u32,
+    pub to: u32,
+    pub period: String,
+}
+
+fn minutes(v: &Json) -> Option<u32> {
+    let t = v.as_str()?;
+    let h: u32 = t.get(..2)?.parse().ok()?;
+    let m: u32 = t.get(3..5)?.parse().ok()?;
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+fn period(code: &str) -> Option<String> {
+    let c = code.to_ascii_uppercase();
+    let p = if c.ends_with("SUPEROFFPEAK") {
+        "superoffpeak"
+    } else if c.ends_with("OFFPEAK") {
+        "offpeak"
+    } else if c.ends_with("PEAK") {
+        "peak"
+    } else {
+        return None;
+    };
+    Some(p.to_owned())
+}
+
+/// `GET …/tou-schedules`: the supplier's offtake stretches of each weekday
+/// (Monday first) of the first meter.
+#[must_use]
+pub fn tariff_week(json: &Json) -> Option<[Vec<Slot>; 7]> {
+    let s = json["items"][0]["gridMeterTimeOfUseSchedules"][0]["supplierSchedule"]["offtake"]
+        .as_object()?;
+    let day = |d: &str| -> Vec<Slot> {
+        items(s.get(d).unwrap_or(&Json::Null))
+            .filter_map(|slot| {
+                Some(Slot {
+                    from: minutes(&slot["startTime"])?,
+                    to: minutes(&slot["endTime"])?,
+                    period: period(slot["slotCode"].as_str()?)?,
+                })
+            })
+            .collect()
+    };
+    let week = WEEKDAYS.map(day);
+    week.iter().any(|d| !d.is_empty()).then_some(week)
+}
+
+/// The period at `minute` of a day's stretches, and the minute it ends
+/// (`None`: it lasts the day).
+#[must_use]
+pub fn period_at(day: &[Slot], minute: u32) -> Option<(String, Option<u32>)> {
+    day.iter().find_map(|s| {
+        let to = if s.to == 0 { 1440 } else { s.to };
+        let whole = s.from == 0 && to == 1440;
+        (s.from <= minute && minute < to).then(|| (s.period.clone(), (!whole).then_some(to % 1440)))
+    })
+}
+
+/// The meter's latest indexes (kWh; gas in its own unit): `offtake_peak`,
+/// `injection_offpeak`, `gas`…
+#[must_use]
+pub fn indexes(json: &Json) -> Vec<(String, f64)> {
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for item in items(&json["items"]) {
+        let division = text(&item["division"])
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        for r in items(&item["registers"]) {
+            if r["active"] == Json::Bool(false) {
+                continue;
+            }
+            let Some(value) = number(&r["indexRead"]) else {
+                continue;
+            };
+            let key = if division == "gas" {
+                "gas".to_owned()
+            } else {
+                let direction = text(&r["direction"])
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let slot = match text(&r["registerType"]).unwrap_or_default().as_str() {
+                    "HIGH_LOAD_HOURS" => "peak",
+                    "LOW_LOAD_HOURS" => "offpeak",
+                    "EXCLUSIVE_NIGHT" | "NIGHT" => "night",
+                    _ => "total",
+                };
+                if direction.is_empty() {
+                    continue;
+                }
+                format!("{direction}_{slot}")
+            };
+            if !out.iter().any(|(k, _)| *k == key) {
+                out.push((key, value));
+            }
+        }
+    }
+    out
+}
+
+/// The day-ahead market's hourly prices (€/MWh), by the hour they start.
+#[must_use]
+pub fn epex(json: &Json) -> Vec<(Timestamp, f64)> {
+    let mut v: Vec<(Timestamp, f64)> = items(&json["timeSeries"])
+        .filter_map(|p| Some((time(&p["period"])?, number(&p["value"])?)))
+        .collect();
+    v.sort_by_key(|(t, _)| *t);
+    v
+}
+
+/// What the account's rewards paid out: how many payouts, their sum, the
+/// last one's amount and date. ENGIE's fields are not documented: the
+/// amount is the first of `amount`, `payoutAmount`, `totalAmount`, `value`;
+/// the date the first of `payoutDate`, `paymentDate`, `executionDate`,
+/// `date`, `createdAt`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Payouts {
+    pub count: usize,
+    pub total: f64,
+    pub last: Option<(f64, Option<Timestamp>)>,
+}
+
+/// `GET …/rewards/customer/v1/customer-accounts/{can}/payouts`.
+#[must_use]
+pub fn payouts(json: &Json) -> Payouts {
+    let amount = |p: &Json| {
+        ["amount", "payoutAmount", "totalAmount", "value"]
+            .iter()
+            .find_map(|k| number(&p[*k]).or_else(|| number(&p[*k]["value"])))
+    };
+    let when = |p: &Json| {
+        [
+            "payoutDate",
+            "paymentDate",
+            "executionDate",
+            "date",
+            "createdAt",
+        ]
+        .iter()
+        .find_map(|k| {
+            time(&p[*k]).or_else(|| {
+                date(&p[*k])
+                    .and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC).ok())
+                    .map(|z| z.timestamp())
+            })
+        })
+    };
+    let mut out = Payouts::default();
+    for p in items(&json["items"]) {
+        let Some(a) = amount(p) else { continue };
+        out.count += 1;
+        out.total += a;
+        let at = when(p);
+        // The latest dated one; an undated one only when nothing else is.
+        let later = out.last.as_ref().is_none_or(|(_, prev)| match (prev, at) {
+            (Some(prev), Some(t)) => t > *prev,
+            (None, Some(_)) => true,
+            (_, None) => false,
+        });
+        if later {
+            out.last = Some((a, at));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,5 +837,206 @@ mod tests {
         let mut all = std::collections::HashMap::new();
         add_rewards(&fixture("sessions"), None, None, &mut all);
         assert_eq!(all["ma voiture"].sessions, 2);
+    }
+    #[test]
+    fn a_vehicle_has_a_departure_per_weekday_and_its_switches() {
+        let s = vehicle_settings(&serde_json::json!({
+            "departureTimes": {"enable": "NATIVE", "currentValue": {
+                "monday": "07:00", "tuesday": "07:30:00", "wednesday": "7h", "sunday": "09:15"}},
+            "smartChargingEnabled": true,
+            "batteryReserve": {"currentValue": 20},
+            "targetBatteryLevel": {"currentValue": 80},
+            "solarChargingEnabled": false
+        }));
+        assert_eq!(s.departures[0].as_deref(), Some("07:00"));
+        assert_eq!(s.departures[1].as_deref(), Some("07:30"));
+        assert_eq!(s.departures[2], None, "not a time");
+        assert_eq!(s.departures[6].as_deref(), Some("09:15"));
+        assert_eq!(
+            (s.reserve, s.target, s.smart, s.solar),
+            (Some(20.0), Some(80.0), Some(true), Some(false))
+        );
+    }
+
+    #[test]
+    fn the_month_of_charging_is_this_month_s_item() {
+        let json = serde_json::json!({"items": [
+            {"start": "2026-12-01T00:00:00+01:00", "sessionCount": 3, "totalConsumptionKwh": 40.5,
+             "managedConsumptionKwh": 30.0, "cost": 6.1, "reward": 0.4},
+            {"start": "2026-11-01T00:00:00+01:00", "sessionCount": 9}
+        ]});
+        let m = charging_month(&json, "2026-12-01".parse().unwrap()).unwrap();
+        assert_eq!(
+            (m.sessions, m.kwh, m.managed_kwh, m.cost, m.reward),
+            (3.0, 40.5, 30.0, 6.1, 0.4)
+        );
+        assert!(charging_month(&json, "2026-10-01".parse().unwrap()).is_none());
+    }
+
+    #[test]
+    fn happy_hours_their_service_and_their_month() {
+        let (today, tomorrow) = happy_hours(&serde_json::json!({
+            "today": {"startTime": "2026-07-30T14:00:00+02:00", "endTime": "2026-07-30T16:00:00+02:00"}
+        }));
+        assert_eq!(
+            today.unwrap().0,
+            "2026-07-30T12:00:00Z".parse::<Timestamp>().unwrap()
+        );
+        assert!(tomorrow.is_none());
+        assert_eq!(happy_hours(&serde_json::json!({})), (None, None));
+        assert_eq!(
+            happy_hour_active(&serde_json::json!({"status": "ACTIVE"})),
+            Some(true)
+        );
+        assert_eq!(
+            happy_hour_active(&serde_json::json!({"status": "NOT_ACTIVATED"})),
+            Some(false)
+        );
+        assert_eq!(
+            happy_hour_eligible(&serde_json::json!({"eligible": false, "reasons": ["OTHER"]})),
+            Some(false)
+        );
+        let m = happy_month(&serde_json::json!({"month": {"happyHour": {
+            "consumptionKWh": 12.3, "numberOfEligibleHappyHours": 3, "rewardEuros": 4.5}}}));
+        assert_eq!(
+            (m.kwh, m.hours, m.reward),
+            (Some(12.3), Some(3.0), Some(4.5))
+        );
+    }
+
+    #[test]
+    fn usage_is_yesterday_alone_and_the_month_s_days() {
+        let day = |d: &str, off: f64, inj: f64, gas: f64, cost: f64| {
+            serde_json::json!({
+                "start": format!("{d}T00:00:00+01:00"),
+                "energy": {"electricity": {"offtake": {"kWhSum": off}, "injection": {"kWhSum": inj}}, "gas": {"kWh": gas}},
+                "costs": {"gasAndElectricitySum": cost}
+            })
+        };
+        let json = serde_json::json!({"items": [
+            day("2026-11-30", 9.0, 0.0, 30.0, 5.0),
+            day("2026-12-01", 8.0, 1.0, 20.0, 4.0),
+            day("2026-12-02", 7.0, 2.0, 10.0, 3.0)
+        ]});
+        let (one, month) = usage(
+            &json,
+            "2026-12-02".parse().unwrap(),
+            "2026-12-01".parse().unwrap(),
+        );
+        let one = one.unwrap();
+        assert_eq!(
+            (one.offtake_kwh, one.injection_kwh, one.gas_kwh, one.cost),
+            (7.0, 2.0, 10.0, 3.0)
+        );
+        assert_eq!(
+            (
+                month.offtake_kwh,
+                month.injection_kwh,
+                month.gas_kwh,
+                month.cost
+            ),
+            (15.0, 3.0, 30.0, 7.0)
+        );
+        // No data for the day yet.
+        assert!(
+            usage(
+                &json,
+                "2026-12-03".parse().unwrap(),
+                "2026-12-01".parse().unwrap()
+            )
+            .0
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn the_solar_surplus_of_a_day_and_its_best_stretch() {
+        let json = serde_json::json!({"forecasts": [{"forecastDate": "2026-07-08", "level": "HIGH_SURPLUS", "details": [
+            {"startTime": "2026-07-08T06:00:00+02:00", "value": 0.2},
+            {"startTime": "2026-07-08T12:00:00+02:00", "value": 2.4},
+            {"startTime": "2026-07-08T18:00:00+02:00", "value": 0.1}]}]});
+        let s = surplus(&json, "2026-07-08".parse().unwrap()).unwrap();
+        assert_eq!(s.level.as_deref(), Some("high"));
+        assert_eq!(s.best, Some("2026-07-08T10:00:00Z".parse().unwrap()));
+        assert!(surplus(&json, "2026-07-09".parse().unwrap()).is_none());
+        assert_eq!(
+            delivery_point(
+                &serde_json::json!({"items": [{"ean": "5414"}, {"eanWithSuffix": "5414_ID1"}]})
+            )
+            .as_deref(),
+            Some("5414_ID1")
+        );
+    }
+
+    #[test]
+    fn the_tariff_period_now_and_when_it_ends() {
+        let slot = |a: &str, b: &str, c: &str| serde_json::json!({"startTime": a, "endTime": b, "slotCode": c});
+        let weekday = serde_json::json!([
+            slot("00:00:00", "06:00:00", "S_TOU1_OFFTAKE_OFFPEAK"),
+            slot("06:00:00", "21:00:00", "S_TOU1_OFFTAKE_PEAK"),
+            slot("21:00:00", "00:00:00", "S_TOU1_OFFTAKE_OFFPEAK")
+        ]);
+        let json = serde_json::json!({"items": [{"gridMeterTimeOfUseSchedules": [{"supplierSchedule": {"offtake": {
+            "monday": weekday, "sunday": [slot("00:00:00", "00:00:00", "S_TOU1_OFFTAKE_OFFPEAK")]}}}]}]});
+        let week = tariff_week(&json).unwrap();
+        assert_eq!(
+            period_at(&week[0], 7 * 60),
+            Some(("peak".into(), Some(21 * 60)))
+        );
+        assert_eq!(
+            period_at(&week[0], 22 * 60),
+            Some(("offpeak".into(), Some(0)))
+        );
+        assert_eq!(
+            period_at(&week[0], 60),
+            Some(("offpeak".into(), Some(6 * 60)))
+        );
+        assert_eq!(
+            period_at(&week[6], 12 * 60),
+            Some(("offpeak".into(), None)),
+            "all day"
+        );
+        assert!(week[1].is_empty());
+        assert!(tariff_week(&serde_json::json!({"items": []})).is_none());
+    }
+
+    #[test]
+    fn the_meter_indexes_by_direction_and_period() {
+        let reg = |v: f64, t: &str, d: &str| serde_json::json!({"indexRead": v, "registerType": t, "direction": d, "active": true});
+        let json = serde_json::json!({"items": [
+            {"division": "ELECTRICITY", "registers": [
+                reg(1037.1, "HIGH_LOAD_HOURS", "OFFTAKE"), reg(2037.1, "LOW_LOAD_HOURS", "OFFTAKE"),
+                reg(3037.1, "HIGH_LOAD_HOURS", "INJECTION"),
+                {"indexRead": 1.0, "registerType": "HIGH_LOAD_HOURS", "direction": "OFFTAKE", "active": false}]},
+            {"division": "GAS", "registers": [{"indexRead": 512.0, "registerType": "TOTAL_HOURS", "active": true}]}
+        ]});
+        assert_eq!(
+            indexes(&json),
+            vec![
+                ("offtake_peak".into(), 1037.1),
+                ("offtake_offpeak".into(), 2037.1),
+                ("injection_peak".into(), 3037.1),
+                ("gas".into(), 512.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn epex_prices_in_order_and_payouts_added_up() {
+        let p = epex(&serde_json::json!({"timeSeries": [
+            {"value": 106.2, "period": "2026-05-04T01:00:00+02:00"},
+            {"value": -5.5, "period": "2026-05-04T00:00:00+02:00"}]}));
+        assert_eq!(p.iter().map(|x| x.1).collect::<Vec<_>>(), vec![-5.5, 106.2]);
+        assert_eq!(
+            payouts(&serde_json::json!({"items": []})),
+            Payouts::default()
+        );
+        let paid = payouts(&serde_json::json!({"items": [
+            {"amount": 5.2, "payoutDate": "2026-03-01T10:00:00+01:00"},
+            {"payoutAmount": {"value": 6.0}, "date": "2026-09-01"},
+            {"note": "no amount"}]}));
+        assert_eq!(paid.count, 2);
+        assert!((paid.total - 11.2).abs() < 1e-9);
+        assert_eq!(paid.last.map(|l| l.0), Some(6.0));
     }
 }

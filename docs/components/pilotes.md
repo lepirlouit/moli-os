@@ -2336,9 +2336,22 @@ Au démarrage, `[sun]` est vérifié : au moins une façade, des `id` simples et
   `peak_today_kw`, `peak_previous_month_kw`. Véhicule : `soc`, `range_km`, `charge_power_kw`,
   `charge_status`, `plugged`, `reachable`, `departure`, `target_level`, `direct` (les trois
   derniers s'écrivent), `session_kwh`, `session_cost`, `session_reward`, `session_outcome`,
-  `reward_month`, `reward_total`. Unités données telles quelles (`€/kWh`, `kW`, `€`) : jamais
+  `reward_month`, `reward_total`. En plus, comme l'appli (et aioengiebelgium) :
+  contrat : `happy_hour_today`, `happy_hour_tomorrow` (`14:00–16:00`), `happy_hour_now`,
+  `happy_hours` ✎ (le service, activé ou annulé), `happy_hour_eligible`,
+  `happy_hour_month_kwh`/`_count`/`_reward` ; `yesterday_*` et `month_*` (prélevé, injecté, gaz,
+  coût, d'après ENGIE, le lendemain) ; `solar_surplus_today`/`_tomorrow` (`high`, `low`,
+  `minimal`…) et leur `_best` (heure du plus fort) ; `tariff_period` (`peak`, `offpeak`,
+  `superoffpeak`) et `tariff_until` ; `index_offtake_peak`… (index du compteur, un point par
+  registre). Compte : `epex_now`, `epex_next`, `epex_min_today` (+ `_at`), `epex_max_today`
+  (€/MWh, marché du lendemain) ; `charging_month_*` (recharges du mois, tous véhicules du compte) ;
+  `payouts_count`, `payouts_total`, `payout_last`, `payout_last_at` (versements des gains ; champs
+  non documentés par ENGIE : une forme inconnue est dite une fois au journal). Véhicule :
+  `departure_monday`…`_sunday`, `battery_reserve`, `smart_charging`, `solar_charging`. Unités données telles quelles (`€/kWh`, `kW`, `€`) : jamais
   confondues avec la puissance ou l'énergie de la maison.
-- **Rythme** : véhicules toutes les 5 min ; prix, pics et gains du mois toutes les heures ;
+- **Rythme** : véhicules toutes les 5 min (période tarifaire, happy hour en cours et prix du
+  marché recalculés à chaque fois) ; prix, pics, gains du mois, happy hours, consommation,
+  prévision solaire, tarif, index, EPEX, versements et réglages des véhicules toutes les heures ;
   gains des mois d'avant une fois par jour. En panne, un essai après 1 min, puis deux fois plus
   tard à chaque fois, jusqu'à 30 min. Le pilote attend une personne (`wait_for`) tant que le
   compte n'est pas connecté. Un 403 laisse de côté la seule ressource refusée (dit une fois) ;
@@ -2347,8 +2360,9 @@ Au démarrage, `[sun]` est vérifié : au moins une façade, des `id` simples et
   session de Moli (`status = sign_in` à nouveau). Une écriture renvoie les trois réglages de la
   session (départ, objectif, `direct`) : ENGIE les veut ensemble. Départ à 7 jours au plus.
 - **Tests** : `src/auth.rs` (page PKCE, adresse collée vérifiée par son `state`, réponses du jeton),
-  `src/model.rs` (fixtures fictives de `integrations/engie/fixtures/`), `src/lib.rs` (heures de
-  départ, jours et mois dans le fuseau du compte).
+  `src/model.rs` (fixtures fictives de `integrations/engie/fixtures/`, et réponses inventées
+  sur le modèle de celles d'aioengiebelgium), `src/lib.rs` (heures de départ, jours et mois dans
+  le fuseau du compte, points du contrat gardés quand une lecture manque).
 
 ## `navimow` : tondeuses robots Segway Navimow, par le cloud (`crates/moli-navimow`)
 
